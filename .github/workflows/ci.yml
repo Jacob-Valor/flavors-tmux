@@ -15,7 +15,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install shellcheck and tmux
         run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck tmux
@@ -64,7 +64,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # /bin/bash is 3.2 on macOS; the scripts need bash >= 4.
       - name: Install bash and tmux
