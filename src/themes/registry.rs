@@ -34,6 +34,11 @@ pub const NAMES: &[&str] = &[
 
 pub const HARD: Theme = hard::THEME;
 
+/// Theme used when none (or an unknown one) is requested; matches the
+/// `flavors.tmux` default.
+pub const DEFAULT_NAME: &str = "monokai_nebula";
+pub const DEFAULT: Theme = monokai_nebula::THEME;
+
 pub const fn builtin_by_name(name: &str) -> Option<Theme> {
     match name.as_bytes() {
         b"hard" => Some(hard::THEME),
@@ -63,14 +68,16 @@ pub const fn builtin_by_name(name: &str) -> Option<Theme> {
     }
 }
 
-pub fn by_name(name: &str) -> Theme {
-    if let Some(theme) = builtin_by_name(name) {
-        return theme;
-    }
+/// Built-in theme, else a custom JSON theme from `~/.config/flavors-tmux/themes`.
+pub fn try_by_name(name: &str) -> Option<Theme> {
+    builtin_by_name(name).or_else(|| {
+        theme_loader::custom_theme_path(name)
+            .and_then(|path| theme_loader::load_from_file(&path).ok())
+    })
+}
 
-    theme_loader::custom_theme_path(name)
-        .and_then(|path| theme_loader::load_from_file(&path).ok())
-        .unwrap_or(HARD)
+pub fn by_name(name: &str) -> Theme {
+    try_by_name(name).unwrap_or(DEFAULT)
 }
 
 #[cfg(test)]
@@ -97,10 +104,20 @@ mod tests {
     #[test]
     fn by_name_returns_correct_themes() {
         let hard_theme = by_name("hard");
-        assert!(!hard_theme.background.is_default());
+        assert_ne!(Color::Default, hard_theme.background);
+        assert_eq!(DEFAULT, by_name("nonexistent"));
+        assert_eq!(Some(DEFAULT), builtin_by_name(DEFAULT_NAME));
         assert_eq!(Some(tokyonight::THEME), builtin_by_name("tokyonight"));
         assert_eq!(Some(nord::THEME), builtin_by_name("nord"));
         assert_eq!(None, builtin_by_name("nonexistent"));
+    }
+
+    #[test]
+    fn surface_alt_equals_background_in_every_builtin_theme() {
+        for name in NAMES {
+            let theme = builtin_by_name(name).unwrap();
+            assert_eq!(theme.background, theme.surface_alt, "theme '{name}'");
+        }
     }
 
     #[test]
@@ -233,12 +250,7 @@ mod tests {
 
                 Some((lighter + 0.05) / (darker + 0.05))
             }
-            (Color::Default, _)
-            | (Color::Basic(_), _)
-            | (Color::Palette(_), _)
-            | (_, Color::Default)
-            | (_, Color::Basic(_))
-            | (_, Color::Palette(_)) => None,
+            (Color::Default, _) | (_, Color::Default) => None,
         }
     }
 
@@ -248,7 +260,7 @@ mod tests {
             + 0.0722 * linear_srgb_channel(rgb.b)
     }
 
-    fn linear_srgb_channel(channel: u32) -> f64 {
+    fn linear_srgb_channel(channel: u8) -> f64 {
         let srgb = f64::from(channel) / 255.0;
         if srgb <= 0.039_28 {
             srgb / 12.92

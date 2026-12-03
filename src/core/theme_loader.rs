@@ -1,37 +1,27 @@
-use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::SystemTime;
 
 use serde::Deserialize;
 
 use crate::core::{Color, Theme};
 use crate::themes::hard;
 
-/// In-memory cache of custom themes keyed by file path + mtime.
-/// Avoids repeated file I/O when multiple widgets resolve the same
-/// custom theme within a single status refresh.
-static CUSTOM_THEME_CACHE: Mutex<Option<HashMap<PathBuf, (SystemTime, Theme)>>> = Mutex::new(None);
-
 #[derive(Debug)]
 pub enum ThemeLoaderError {
-    Read(std::io::Error),
-    Json(serde_json::Error),
-    #[allow(dead_code)]
-    InvalidThemeFormat,
+    Read,
+    Json,
 }
 
 impl From<std::io::Error> for ThemeLoaderError {
-    fn from(value: std::io::Error) -> Self {
-        Self::Read(value)
+    fn from(_: std::io::Error) -> Self {
+        Self::Read
     }
 }
 
 impl From<serde_json::Error> for ThemeLoaderError {
-    fn from(value: serde_json::Error) -> Self {
-        Self::Json(value)
+    fn from(_: serde_json::Error) -> Self {
+        Self::Json
     }
 }
 
@@ -71,7 +61,7 @@ fn parse_color_field(value: Option<&str>, default: Color) -> Color {
     let Some(hex) = raw.strip_prefix('#') else {
         return default;
     };
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return default;
     }
     match u32::from_str_radix(hex, 16) {
@@ -82,11 +72,14 @@ fn parse_color_field(value: Option<&str>, default: Color) -> Color {
 
 fn load_from_partial(partial: &PartialTheme) -> Theme {
     let default = hard::THEME;
+    // `surface_alt` must always equal `background`, so it defaults to the
+    // parsed background rather than hard's.
+    let background = parse_color_field(partial.background.as_deref(), default.background);
     Theme {
-        background: parse_color_field(partial.background.as_deref(), default.background),
+        background,
         foreground: parse_color_field(partial.foreground.as_deref(), default.foreground),
         surface: parse_color_field(partial.surface.as_deref(), default.surface),
-        surface_alt: parse_color_field(partial.surface_alt.as_deref(), default.surface_alt),
+        surface_alt: parse_color_field(partial.surface_alt.as_deref(), background),
         primary: parse_color_field(partial.primary.as_deref(), default.primary),
         primary_bright: parse_color_field(
             partial.primary_bright.as_deref(),
@@ -126,26 +119,7 @@ pub fn load_from_json_str(content: &str) -> Result<Theme, ThemeLoaderError> {
 }
 
 pub fn load_from_file(path: &Path) -> Result<Theme, ThemeLoaderError> {
-    let mtime = path.metadata()?.modified()?;
-    if let Ok(cache) = CUSTOM_THEME_CACHE.lock() {
-        if let Some(map) = cache.as_ref() {
-            if let Some((cached_mtime, cached_theme)) = map.get(path) {
-                if *cached_mtime == mtime {
-                    return Ok(*cached_theme);
-                }
-            }
-        }
-    }
-    let content = fs::read_to_string(path)?;
-    let theme = load_from_json_str(&content)?;
-    if let Ok(mut cache) = CUSTOM_THEME_CACHE.lock() {
-        let map = cache.get_or_insert_with(HashMap::new);
-        if map.len() > 64 {
-            map.clear();
-        }
-        map.insert(path.to_path_buf(), (mtime, theme));
-    }
-    Ok(theme)
+    load_from_json_str(&fs::read_to_string(path)?)
 }
 
 pub fn custom_theme_path(name: &str) -> Option<PathBuf> {
@@ -185,7 +159,37 @@ mod tests {
         let theme = load_from_json_str("{\"background\":\"#123456\"}")?;
         assert_eq!(Color::hex(0x123456), theme.background);
         assert_eq!(hard::THEME.foreground, theme.foreground);
-        assert_eq!(hard::THEME.surface_alt, theme.surface_alt);
+        assert_eq!(theme.background, theme.surface_alt);
         Ok(())
+    }
+
+    #[test]
+    fn invalid_color_values_fall_back_to_defaults() -> Result<(), ThemeLoaderError> {
+        let theme = load_from_json_str(
+            r##"{"foreground":"#12345g","surface":"+12345","muted":"123456","accent":"#1234","emphasis":"default"}"##,
+        )?;
+        assert_eq!(hard::THEME.foreground, theme.foreground);
+        assert_eq!(hard::THEME.surface, theme.surface);
+        assert_eq!(hard::THEME.muted, theme.muted);
+        assert_eq!(hard::THEME.accent, theme.accent);
+        assert_eq!(Color::Default, theme.emphasis);
+        Ok(())
+    }
+
+    #[test]
+    fn sign_prefixed_hex_is_rejected() {
+        assert_eq!(Color::Default, parse_color_field(Some("#+12345"), Color::Default));
+    }
+
+    #[test]
+    fn malformed_json_is_an_error() {
+        assert!(matches!(
+            load_from_json_str("{\"background\": "),
+            Err(ThemeLoaderError::Json)
+        ));
+        assert!(matches!(
+            load_from_json_str("{\"background\": 5}"),
+            Err(ThemeLoaderError::Json)
+        ));
     }
 }

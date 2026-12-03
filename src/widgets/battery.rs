@@ -4,7 +4,7 @@ use std::fs;
 use std::process::Command;
 
 use crate::core::{Color, Theme};
-use crate::tmux_renderer::ThemeHex;
+use crate::tmux_renderer::{Chip, Module, Run};
 
 const DISCHARGING_ICONS: [&str; 10] = ["󰁺", "󰁻", "󰁼", "󰁽", "󰁾", "󰁿", "󰂀", "󰂁", "󰂂", "󰁹"];
 const CHARGING_ICONS: [&str; 10] = ["󰢜", "󰂆", "󰂇", "󰂈", "󰢝", "󰂉", "󰢞", "󰂊", "󰂋", "󰂅"];
@@ -125,41 +125,16 @@ fn auto_detect_battery_name() -> Option<&'static str> {
     None
 }
 
-fn format_battery_output(
-    theme_hex: &ThemeHex,
-    color: Color,
-    percentage: u8,
-    icon: &str,
-    low_threshold: u8,
-) -> String {
-    let bold = if percentage < low_threshold {
-        ",bold"
-    } else {
-        ""
-    };
-    format!(
-        "#[fg={}{}]▒ {} {}% ",
-        theme_hex.color(color),
-        bold,
-        icon,
-        percentage,
-    )
+fn build(theme: Theme, percentage: u8, status: &str, low_threshold: u8) -> Module {
+    Module {
+        chip: Chip::Color(battery_color(theme, percentage, low_threshold)),
+        icon: battery_icon(status, percentage),
+        label: vec![Run::plain(theme.foreground, format!("{percentage}%"))],
+    }
 }
 
-/// Render the battery widget.
-/// Shows `▒ {icon} {pct}% ` with color-coded threshold.
-/// Silently returns empty if no battery is present.
-pub fn run(theme: Theme, battery_name: Option<&str>, low_threshold: u8) -> String {
-    let theme_hex = ThemeHex::from_theme(theme);
-    run_with_theme_hex(theme, &theme_hex, battery_name, low_threshold)
-}
-
-pub(crate) fn run_with_theme_hex(
-    theme: Theme,
-    theme_hex: &ThemeHex,
-    battery_name: Option<&str>,
-    low_threshold: u8,
-) -> String {
+/// Battery module; nothing when no battery is present.
+pub(crate) fn module(theme: Theme, battery_name: Option<&str>, low_threshold: u8) -> Option<Module> {
     let name: &str = match battery_name {
         Some(name) => name,
         None => match auto_detect_battery_name() {
@@ -174,21 +149,15 @@ pub(crate) fn run_with_theme_hex(
         },
     };
 
-    let info = match read_battery(name) {
-        Some(info) => info,
-        None => return String::new(),
-    };
-
-    let icon = battery_icon(&info.status, info.percentage);
-    let color = battery_color(theme, info.percentage, low_threshold);
-
-    format_battery_output(theme_hex, color, info.percentage, icon, low_threshold)
+    let info = read_battery(name)?;
+    Some(build(theme, info.percentage, &info.status, low_threshold))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::themes;
+    use crate::tmux_renderer::{render_module, Style, ThemeHex};
 
     #[test]
     fn battery_icon_charging() {
@@ -214,27 +183,18 @@ mod tests {
     }
 
     #[test]
-    fn battery_run_output_has_valid_tmux_style() {
-        let theme = themes::hard::THEME;
-        let theme_hex = ThemeHex::from_theme(theme);
-        let output = format_battery_output(&theme_hex, theme.warning, 75, DISCHARGING_ICONS[7], 20);
-        assert!(output.contains("#[fg="), "output missing '#[fg=': {output}");
-        let fg_start = output.find("#[fg=").unwrap();
-        let after_style = &output[fg_start..];
-        let close_bracket = after_style.find(']');
-        assert!(
-            close_bracket.is_some(),
-            "style missing closing ']': {output}"
-        );
-        let bracket_pos = close_bracket.unwrap();
-        let after_bracket = &after_style[bracket_pos + 1..];
-        assert!(
-            after_bracket.starts_with('▒'),
-            "expected '▒' separator after ']', got: '{after_bracket}'"
-        );
-        assert!(
-            output.ends_with("% "),
-            "output should end with '%% ': {output}"
+    fn renders_battery_capsule_exactly() {
+        let hex = ThemeHex::new(themes::HARD, false);
+        let mut out = String::new();
+        render_module(&mut out, &hex, Style::Capsule, &build(themes::HARD, 15, "Discharging", 20));
+        assert_eq!(
+            format!(
+                "#[fg=#fb4934,bg=#1b1b1b,nobold]\u{E0B6}#[fg=#1b1b1b,bg=#fb4934,bold]{} \
+                 #[fg=#fbf1c7,bg=#282828,nobold] #[fg=#fbf1c7,nobold]15%\
+                 #[fg=#282828,bg=#1b1b1b,nobold]\u{E0B4}",
+                DISCHARGING_ICONS[1]
+            ),
+            out
         );
     }
 }

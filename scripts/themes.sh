@@ -9,8 +9,10 @@ set -euo pipefail
 #   2. src/themes/registry.rs        — import + byName() entry + NAMES array
 #   3. Run `cargo run --bin codegen -- .` — generates Bash case block + VALID_THEMES array
 
-SELECTED_THEME="$(tmux show-option -gv @flavors-tmux_theme 2>/dev/null || echo "monokai_nebula")"
-TRANSPARENT_THEME="$(tmux show-option -gv @flavors-tmux_transparent 2>/dev/null || echo 0)"
+# flavors.tmux already read every option in one call and presets these; the
+# widget scripts query tmux themselves.
+SELECTED_THEME="${SELECTED_THEME:-$(tmux show-option -gv @flavors-tmux_theme 2>/dev/null || echo "monokai_nebula")}"
+TRANSPARENT_THEME="${TRANSPARENT_THEME:-$(tmux show-option -gv @flavors-tmux_transparent 2>/dev/null || echo 0)}"
 
 declare -A THEMES=()
 
@@ -34,6 +36,10 @@ load_theme() {
                     ;;
             esac
         done <<< "$color_list"
+        # surface_alt always equals background unless set explicitly.
+        if [[ -z "${THEMES[${theme_name}_surface_alt]:-}" && -n "${THEMES[${theme_name}_background]:-}" ]]; then
+            THEMES["${theme_name}_surface_alt"]="${THEMES[${theme_name}_background]}"
+        fi
         return
     fi
 
@@ -281,7 +287,7 @@ load_theme() {
             ;;
         solarized_dark)
             THEMES[solarized_dark_background]="#002b36"
-            THEMES[solarized_dark_foreground]="#839496"
+            THEMES[solarized_dark_foreground]="#93a1a1"
             THEMES[solarized_dark_surface]="#073642"
             THEMES[solarized_dark_surface_alt]="#002b36"
             THEMES[solarized_dark_primary]="#268bd2"
@@ -305,7 +311,7 @@ load_theme() {
             ;;
         solarized_light)
             THEMES[solarized_light_background]="#fdf6e3"
-            THEMES[solarized_light_foreground]="#60757c"
+            THEMES[solarized_light_foreground]="#4a5f66"
             THEMES[solarized_light_surface]="#eee8d5"
             THEMES[solarized_light_surface_alt]="#fdf6e3"
             THEMES[solarized_light_primary]="#268bd2"
@@ -321,7 +327,7 @@ load_theme() {
             THEMES[solarized_light_info_bright]="#268bd2"
             THEMES[solarized_light_accent]="#6c71c4"
             THEMES[solarized_light_accent_bright]="#d33682"
-            THEMES[solarized_light_emphasis]="#586e75"
+            THEMES[solarized_light_emphasis]="#3e535a"
             THEMES[solarized_light_muted]="#5a6868"
             THEMES[solarized_light_forge_github]="#657b83"
             THEMES[solarized_light_forge_gitlab]="#b83e00"
@@ -622,6 +628,11 @@ done
 # ---------------------------------------------------------------------------
 # Transparency override
 # ---------------------------------------------------------------------------
+
+# Chip glyphs always use the real background hex, even when the bar is
+# transparent (BAR = THEME[background] = default).
+CHIP_FG="${THEME[background]}"
+: "${CHIP_FG}"
 
 if [[ "${TRANSPARENT_THEME}" == "1" ]]; then
     THEME["background"]="default"

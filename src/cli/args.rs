@@ -1,3 +1,5 @@
+use crate::tmux_renderer::Style;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TimeFormat {
     H12,
@@ -14,14 +16,6 @@ impl TimeFormat {
             _ => None,
         }
     }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::H12 => "12H",
-            Self::H24 => "24H",
-            Self::Hide => "hide",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,7 +29,9 @@ pub struct Args<'a> {
     pub cache_ttl: u64,
     pub transparent: bool,
     pub pane_path: Option<&'a str>,
-    pub separator_style: &'a str,
+    pub style: Style,
+    pub compact: bool,
+    pub disk_threshold: u8,
 }
 
 impl<'a> Args<'a> {
@@ -43,14 +39,16 @@ impl<'a> Args<'a> {
         Self {
             command: "",
             positional: Vec::new(),
-            theme: "monokai_nebula",
+            theme: crate::themes::DEFAULT_NAME,
             time_format: TimeFormat::H24,
             battery_name: None,
             low_threshold: 20,
             cache_ttl: 300,
             transparent: false,
             pane_path: None,
-            separator_style: "space",
+            style: Style::Capsule,
+            compact: false,
+            disk_threshold: 10,
         }
     }
 }
@@ -129,12 +127,32 @@ pub fn parse_args<'a>(raw_args: &'a [&'a str]) -> Result<Args<'a>, ParseArgsErro
             "--transparent" => {
                 args.transparent = true;
             }
-            "--separator" => {
+            "--style" => {
                 index += 1;
-                args.separator_style = rest
+                let value = rest
                     .get(index)
                     .copied()
                     .ok_or(ParseArgsError::MissingValue)?;
+                args.style = Style::from_str(value).ok_or(ParseArgsError::InvalidFormat)?;
+            }
+            "--compact" => {
+                index += 1;
+                args.compact = match rest.get(index).copied() {
+                    Some("0") => false,
+                    Some("1") => true,
+                    Some(_) => return Err(ParseArgsError::InvalidFormat),
+                    None => return Err(ParseArgsError::MissingValue),
+                };
+            }
+            "--threshold" | "--disk-threshold" => {
+                index += 1;
+                let value = rest
+                    .get(index)
+                    .copied()
+                    .ok_or(ParseArgsError::MissingValue)?;
+                args.disk_threshold = value
+                    .parse::<u8>()
+                    .map_err(|_| ParseArgsError::InvalidNumber)?;
             }
             "--pane-path" => {
                 index += 1;
@@ -167,13 +185,6 @@ mod tests {
     }
 
     #[test]
-    fn time_format_to_string() {
-        assert_eq!("12H", TimeFormat::H12.as_str());
-        assert_eq!("24H", TimeFormat::H24.as_str());
-        assert_eq!("hide", TimeFormat::Hide.as_str());
-    }
-
-    #[test]
     fn parse_args_validates_time_format() {
         let valid_args = ["datetime", "--format", "12H"];
         let args = parse_args(&valid_args);
@@ -191,5 +202,24 @@ mod tests {
         let raw_args = ["datetime"];
         let args = parse_args(&raw_args);
         assert_eq!(Ok(TimeFormat::H24), args.map(|args| args.time_format));
+    }
+
+    #[test]
+    fn parse_args_reads_style_compact_and_disk_threshold() {
+        let raw = ["status", "--style", "calm", "--compact", "1", "--disk-threshold", "15", "git"];
+        let args = parse_args(&raw).unwrap();
+        assert_eq!(Style::Calm, args.style);
+        assert!(args.compact);
+        assert_eq!(15, args.disk_threshold);
+        assert_eq!(vec!["git"], args.positional);
+
+        let defaults = parse_args(&["disk"]).unwrap();
+        assert_eq!(Style::Capsule, defaults.style);
+        assert!(!defaults.compact);
+        assert_eq!(10, defaults.disk_threshold);
+
+        assert_eq!(Err(ParseArgsError::InvalidFormat), parse_args(&["status", "--style", "pill"]));
+        assert_eq!(Err(ParseArgsError::InvalidFormat), parse_args(&["status", "--compact", "2"]));
+        assert_eq!(Err(ParseArgsError::UnknownOption), parse_args(&["status", "--separator", "pipe"]));
     }
 }

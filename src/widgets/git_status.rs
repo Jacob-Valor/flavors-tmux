@@ -1,33 +1,13 @@
-use std::collections::hash_map::DefaultHasher;
-use std::fmt::Write;
-use std::fs;
-use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::OnceLock;
 
-use crate::core::cache::{cache_base, read_fresh_cache, write_cache};
-use crate::core::util::{parse_porcelain_v2, run_git_command, trim_branch_name, ParsedStatusV2};
-use crate::core::widget::WidgetContext;
-use crate::core::Theme;
-use crate::tmux_renderer::ThemeHex;
+use crate::core::cache::{canonical_key, read_fresh_cache, scoped_cache_path, write_cache};
+use crate::core::util::{
+    escape_hash, parse_porcelain_v2, run_git_command, trim_branch_name, ParsedStatusV2,
+};
+use crate::core::{Color, Theme};
+use crate::tmux_renderer::{Chip, Module, Run};
 
-/// Cached HOME so we don't syscall std::env::var("HOME") on every render.
-fn home_hash() -> u64 {
-    static HOME_HASH: OnceLock<u64> = OnceLock::new();
-    *HOME_HASH.get_or_init(|| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let mut hasher = DefaultHasher::new();
-        home.hash(&mut hasher);
-        hasher.finish()
-    })
-}
-
-enum SyncMode {
-    Clean,
-    Dirty,
-    Ahead,
-    Behind,
-}
+const BRANCH_ICON: &str = "\u{F418}";
 
 fn get_porcelain_v2_raw(repo_path: &str) -> String {
     let stdout = match run_git_command(
@@ -66,44 +46,16 @@ fn get_porcelain_v2_raw(repo_path: &str) -> String {
 // with the tradeoff already accepted for diff stats.
 const STATUS_CACHE_TTL_SECS: u64 = 2;
 
-fn status_cache_path(repo_path: &str) -> String {
-    let h = hash_path(repo_path);
-    let uh = home_hash();
-    format!("{}/flavors-tmux-porcelain-{uh:x}-{h:x}", cache_base())
-}
-
-/// Cache the parsed porcelain for a repo for the lifetime of one `status`
-/// process. tmux may invoke the same widget twice per refresh (e.g. the
-/// same repo path from two panes); without this each call re-spawns git.
-/// The TTL check still applies on the disk cache, so staleness is bounded.
-use std::cell::RefCell;
-
-thread_local! {
-    static PORCELAIN_CACHE: RefCell<Option<(String, ParsedStatusV2)>> = const { RefCell::new(None) };
-}
-
-fn get_porcelain_v2(repo_path: &str) -> ParsedStatusV2 {
-    let cache_path = status_cache_path(repo_path);
-
-    // In-process hit: same repo, already fetched this process lifetime.
-    PORCELAIN_CACHE.with(|c| {
-        let mut cache = c.borrow_mut();
-        if let Some((path, parsed)) = cache.as_ref() {
-            if path == repo_path {
-                return parsed.clone();
-            }
-        }
-
-        let parsed = if let Some(cached) = read_fresh_cache(&cache_path, STATUS_CACHE_TTL_SECS) {
-            parse_porcelain_v2(&cached)
-        } else {
-            let stdout_str = get_porcelain_v2_raw(repo_path);
-            write_cache(&cache_path, &stdout_str);
-            parse_porcelain_v2(&stdout_str)
-        };
-        *cache = Some((repo_path.to_owned(), parsed.clone()));
-        parsed
-    })
+/// Fetch + parse the porcelain status for `repo_path` through the on-disk
+/// cache (keyed by the canonical repo path).
+pub(crate) fn get_porcelain_v2(repo_path: &str) -> ParsedStatusV2 {
+    let cache_path = scoped_cache_path("porcelain", Some(&canonical_key(repo_path)));
+    if let Some(cached) = read_fresh_cache(&cache_path, STATUS_CACHE_TTL_SECS) {
+        return parse_porcelain_v2(&cached);
+    }
+    let stdout_str = get_porcelain_v2_raw(repo_path);
+    write_cache(&cache_path, &stdout_str);
+    parse_porcelain_v2(&stdout_str)
 }
 
 fn get_diff_stats(repo_path: &str) -> (usize, usize) {
@@ -133,18 +85,6 @@ fn get_diff_stats(repo_path: &str) -> (usize, usize) {
     (insertions, deletions)
 }
 
-fn hash_path(path: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    path.hash(&mut hasher);
-    hasher.finish()
-}
-
-fn diff_cache_path(repo_path: &str) -> String {
-    let h = hash_path(repo_path);
-    let uh = home_hash();
-    format!("{}/flavors-tmux-diff-{uh:x}-{h:x}", cache_base())
-}
-
 // Short enough that edits to tracked files (or a new commit) during an
 // active session show up within one or two statusline redraws, long enough
 // that a cache hit costs zero subprocess spawns instead of one.
@@ -156,221 +96,147 @@ fn diff_cache_path(repo_path: &str) -> String {
 // pre-commit insertion/deletion counts for up to DIFF_CACHE_TTL_SECS —
 // bounded and imperceptible at this TTL, same tradeoff already accepted for
 // working-tree edits.
-const DIFF_CACHE_TTL_SECS: u64 = 3;
+const DIFF_CACHE_TTL_SECS: u64 = 2;
 
 fn get_diff_stats_cached(repo_path: &str) -> (usize, usize) {
-    let cache_path = diff_cache_path(repo_path);
-
-    let cache_fresh = fs::metadata(&cache_path)
-        .ok()
-        .and_then(|meta| meta.modified().ok())
-        .and_then(|mtime| mtime.elapsed().ok())
-        .map(|age| age.as_secs() < DIFF_CACHE_TTL_SECS)
-        .unwrap_or(false);
-
-    if cache_fresh {
-        if let Ok(content) = fs::read_to_string(&cache_path) {
-            let mut parts = content.splitn(2, ' ');
-            if let (Some(ins_str), Some(del_str)) = (parts.next(), parts.next()) {
-                if let (Ok(ins), Ok(del)) = (ins_str.parse(), del_str.parse()) {
-                    return (ins, del);
-                }
+    let cache_path = scoped_cache_path("diff", Some(&canonical_key(repo_path)));
+    if let Some(content) = read_fresh_cache(&cache_path, DIFF_CACHE_TTL_SECS) {
+        if let Some((ins, del)) = content.split_once(' ') {
+            if let (Ok(ins), Ok(del)) = (ins.parse(), del.parse()) {
+                return (ins, del);
             }
         }
     }
     let stats = get_diff_stats(repo_path);
-    let tmp_path = format!("{cache_path}.tmp");
-    let _ = fs::write(&tmp_path, format!("{} {}", stats.0, stats.1));
-    let _ = fs::rename(&tmp_path, &cache_path);
+    write_cache(&cache_path, &format!("{} {}", stats.0, stats.1));
     stats
 }
 
-/// Fetch + parse the porcelain status for `repo_path`, using the in-process
-/// and on-disk caches. The `status` renderer calls this once per repo path
-/// and shares the result with `run_with_theme_hex_prefetched`, so one
-/// `git status` spawn serves the whole render instead of one per widget.
-pub(crate) fn prefetch_porcelain(repo_path: &str) -> ParsedStatusV2 {
-    get_porcelain_v2(repo_path)
-}
-
-/// Render the git status widget.
-/// Shows sync icon + branch + changed/insertions/deletions/untracked/stash/conflicts/ahead/behind counts.
-pub fn run(theme: Theme, repo_path: &str) -> String {
-    let theme_hex = ThemeHex::from_theme(theme);
+/// Git module for `repo_path`: nothing outside a repository or on a
+/// detached HEAD. Diff stats are only fetched when the tree has changes.
+pub(crate) fn module(theme: Theme, repo_path: &str, compact: bool) -> Option<Module> {
     let status = get_porcelain_v2(repo_path);
-    run_with_theme_hex_prefetched(theme, &theme_hex, &status, repo_path)
-}
-
-/// Like `run_with_theme_hex`, but accepts a pre-parsed porcelain status so the
-/// `status` renderer can share one `git status` spawn across widgets that run
-/// in the same process for the same repo.
-pub(crate) fn run_with_theme_hex_prefetched(
-    theme: Theme,
-    theme_hex: &ThemeHex,
-    status: &ParsedStatusV2,
-    repo_path: &str,
-) -> String {
-    let ctx = WidgetContext::from_theme_hex(theme, theme_hex);
-    let theme = ctx.theme;
-
-    let branch_raw = match status.branch.as_deref() {
-        Some(b) if !b.is_empty() && b != "HEAD" => b,
-        _ => return String::new(),
-    };
-
-    let display_branch = trim_branch_name(branch_raw);
-
-    let untracked = status.untracked;
-    let conflict_count = status.conflicts;
-    let ahead = status.ahead;
-    let behind = status.behind;
-    let changed = status.changed;
-
-    let sync_mode = if changed > 0 {
-        SyncMode::Dirty
-    } else if ahead > 0 {
-        SyncMode::Ahead
-    } else if behind > 0 {
-        SyncMode::Behind
-    } else {
-        SyncMode::Clean
-    };
-
-    let (insertions, deletions) = if changed > 0 {
+    let branch = status
+        .branch
+        .as_deref()
+        .filter(|b| !b.is_empty() && *b != "HEAD")?;
+    let (insertions, deletions) = if status.changed > 0 {
         get_diff_stats_cached(repo_path)
     } else {
         (0, 0)
     };
-    let stash_count = status.stashes;
+    Some(build(theme, branch, &status, insertions, deletions, compact))
+}
 
-    let bg = theme_hex.color(theme.surface);
-    let warning = theme_hex.color(theme.warning);
-    let success = theme_hex.color(theme.success);
-    let danger = theme_hex.color(theme.danger);
-    let danger_bright = theme_hex.color(theme.danger_bright);
-    let info_bright = theme_hex.color(theme.info_bright);
-    let muted = theme_hex.color(theme.muted);
+fn build(
+    theme: Theme,
+    branch: &str,
+    status: &ParsedStatusV2,
+    insertions: usize,
+    deletions: usize,
+    compact: bool,
+) -> Module {
+    let chip = if status.conflicts > 0 || status.behind > 0 {
+        theme.danger
+    } else if status.changed > 0 || status.untracked > 0 || status.stashes > 0 || status.ahead > 0 {
+        theme.warning
+    } else {
+        theme.success
+    };
 
-    let mut result = String::with_capacity(512);
+    let mut label = Vec::with_capacity(9);
+    if !compact {
+        label.push(Run::bold(
+            theme.foreground,
+            escape_hash(&trim_branch_name(branch)),
+        ));
+    }
 
-    // Continuous surface block: one leading reset, then every sub-segment
-    // (sync icon, branch, counts) paints on the same `surface` background.
-    // No internal resets — those painted 1-cell `background` gaps between
-    // sub-segments inside the block.
-    result.push_str(ctx.reset.as_str());
-
-    match sync_mode {
-        SyncMode::Dirty => {
-            let _ = write!(
-                result,
-                "#[bg={},fg={},bold]▒ 󱓎",
-                bg, danger_bright
-            );
+    let counts: [(&str, usize, Color); 8] = [
+        ("\u{F459} ", status.changed, theme.warning),
+        ("\u{F196} ", insertions, theme.success),
+        ("\u{F147} ", deletions, theme.danger),
+        ("\u{F474} ", status.untracked, theme.muted),
+        ("\u{EB4B} ", status.stashes, theme.info_bright),
+        ("\u{F0158} ", status.conflicts, theme.danger_bright),
+        ("↑", status.ahead, theme.info_bright),
+        ("↓", status.behind, theme.danger),
+    ];
+    for (prefix, count, color) in counts {
+        if count > 0 {
+            // Compact drops the branch, so the first count has no lead space.
+            let lead = if label.is_empty() { "" } else { " " };
+            label.push(Run::bold(color, format!("{lead}{prefix}{count}")));
         }
-        SyncMode::Ahead => {
-            let _ = write!(result, "#[bg={},fg={},bold]▒ 󰛃", bg, danger);
-        }
-        SyncMode::Behind => {
-            let _ = write!(
-                result,
-                "#[bg={},fg={},bold]▒ 󰛀",
-                bg, info_bright
-            );
-        }
-        SyncMode::Clean => {
-            let _ = write!(result, "#[bg={},fg={},bold]▒ ", bg, success);
-        }
     }
 
-    let _ = write!(
-        result,
-        " #[fg={},bg={},bold]{}",
-        theme_hex.color(theme.foreground),
-        bg,
-        display_branch
-    );
-
-    if changed > 0 {
-        let _ = write!(
-            result,
-            " #[fg={},bg={},bold] {}",
-            warning, bg, changed
-        );
+    Module {
+        chip: Chip::Color(chip),
+        icon: BRANCH_ICON,
+        label,
     }
-
-    if insertions > 0 {
-        let _ = write!(
-            result,
-            " #[fg={},bg={},bold] {}",
-            success, bg, insertions
-        );
-    }
-
-    if deletions > 0 {
-        let _ = write!(
-            result,
-            " #[fg={},bg={},bold] {}",
-            danger, bg, deletions
-        );
-    }
-
-    if untracked > 0 {
-        let _ = write!(
-            result,
-            " #[fg={},bg={},bold] {}",
-            muted, bg, untracked
-        );
-    }
-
-    if stash_count > 0 {
-        let _ = write!(
-            result,
-            " #[fg={},bg={},bold] {}",
-            info_bright, bg, stash_count
-        );
-    }
-
-    if conflict_count > 0 {
-        let _ = write!(
-            result,
-            " #[fg={},bg={},bold]󰅘 {}",
-            danger_bright, bg, conflict_count
-        );
-    }
-
-    if ahead > 0 {
-        let _ = write!(
-            result,
-            " #[fg={},bg={},bold]↑{}",
-            info_bright, bg, ahead
-        );
-    }
-
-    if behind > 0 {
-        let _ = write!(
-            result,
-            " #[fg={},bg={},bold]↓{}",
-            danger, bg, behind
-        );
-    }
-
-    result.push(' ');
-    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::themes;
+    use crate::tmux_renderer::{render_module, Style, ThemeHex};
+
+    fn render(module: &Module, transparent: bool) -> String {
+        let mut out = String::new();
+        render_module(&mut out, &ThemeHex::new(themes::HARD, transparent), Style::Capsule, module);
+        out
+    }
 
     #[test]
-    fn git_status_produces_valid_tmux_output_in_project_repo() {
-        let output = run(themes::hard::THEME, ".");
-        if !output.is_empty() {
-            assert!(output.contains("#[fg=") || output.contains("#[bg="));
-            // The '▒' separator glyph precedes the sync icon.
-            assert!(output.contains("▒"));
-            assert!(output.ends_with(' '));
-        }
+    fn renders_dirty_repo_exactly() {
+        let status = ParsedStatusV2 {
+            branch: Some("feat/#12-añadir-soporte-unicode-largo".to_owned()),
+            ahead: 2,
+            behind: 0,
+            changed: 3,
+            untracked: 4,
+            conflicts: 0,
+            stashes: 1,
+        };
+        let module = build(themes::HARD, status.branch.as_deref().unwrap(), &status, 41, 12, false);
+        assert_eq!(
+            "#[fg=#d79921,bg=#1b1b1b,nobold]\u{E0B6}#[fg=#1b1b1b,bg=#d79921,bold]\u{F418} \
+             #[fg=#fbf1c7,bg=#282828,nobold] #[fg=#fbf1c7,bold]feat/##12-añadir-soporte-u...\
+             #[fg=#d79921,bold] \u{F459} 3#[fg=#98971a,bold] \u{F196} 41#[fg=#fb4934,bold] \u{F147} 12\
+             #[fg=#a89984,bold] \u{F474} 4#[fg=#8ec07c,bold] \u{EB4B} 1#[fg=#8ec07c,bold] ↑2\
+             #[fg=#282828,bg=#1b1b1b,nobold]\u{E0B4}",
+            render(&module, false)
+        );
+    }
+
+    #[test]
+    fn compact_drops_branch_and_first_lead_space() {
+        let status = ParsedStatusV2 {
+            branch: Some("main".to_owned()),
+            behind: 4,
+            conflicts: 2,
+            ..ParsedStatusV2::default()
+        };
+        let module = build(themes::HARD, "main", &status, 0, 0, true);
+        assert_eq!(
+            "#[fg=#fb4934,bg=default,nobold]\u{E0B6}#[fg=#1b1b1b,bg=#fb4934,bold]\u{F418} \
+             #[fg=#fbf1c7,bg=#282828,nobold] #[fg=#fb4934,bold]\u{F0158} 2#[fg=#fb4934,bold] ↓4\
+             #[fg=#282828,bg=default,nobold]\u{E0B4}",
+            render(&module, true)
+        );
+    }
+
+    #[test]
+    fn clean_repo_is_success_with_branch_only() {
+        let status = ParsedStatusV2 {
+            branch: Some("main".to_owned()),
+            ..ParsedStatusV2::default()
+        };
+        let module = build(themes::HARD, "main", &status, 0, 0, false);
+        assert_eq!(Chip::Color(themes::HARD.success), module.chip);
+        assert_eq!(vec![Run::bold(themes::HARD.foreground, "main")], module.label);
+        assert!(build(themes::HARD, "main", &status, 0, 0, true).label.is_empty());
     }
 }

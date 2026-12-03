@@ -1,9 +1,8 @@
 use std::process::Command;
 
 use crate::core::cache::{cached_or_compute, scoped_cache_path};
-use crate::core::widget::WidgetContext;
 use crate::core::{Color, Theme};
-use crate::tmux_renderer::ThemeHex;
+use crate::tmux_renderer::{Chip, Module, Run};
 
 // kubectl reads/validates the full kubeconfig on every invocation (and can
 // hit the cluster API for some subcommands), so it is consistently the
@@ -26,31 +25,17 @@ fn get_kubectl_output(argv: &[&str]) -> Option<String> {
     }
 }
 
-fn context_contains(context: &str, needle: &str) -> bool {
-    context.to_lowercase().contains(&needle.to_lowercase())
-}
-
-fn context_matches_any(context: &str, needles: &[&str]) -> bool {
-    needles
-        .iter()
-        .any(|needle| context_contains(context, needle))
-}
-
 fn context_color(theme: Theme, context: &str) -> Color {
-    if context_matches_any(context, &["prod", "production"]) {
+    let context = context.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| context.contains(n));
+    // "prod"/"stage"/"dev" also match production/staging/development.
+    if has(&["prod"]) {
         theme.danger
-    } else if context_matches_any(context, &["stage", "staging", "dev", "development"]) {
+    } else if has(&["stage", "staging", "dev"]) {
         theme.warning
     } else {
         theme.info
     }
-}
-
-/// Render the Kubernetes context widget.
-/// Shows `󱃾 context/namespace` colored by environment (danger=prod, warning=stage/dev, info=other).
-pub fn run(theme: Theme) -> String {
-    let theme_hex = ThemeHex::from_theme(theme);
-    run_with_theme_hex(theme, &theme_hex)
 }
 
 fn context_and_namespace() -> String {
@@ -73,30 +58,21 @@ fn context_and_namespace() -> String {
     format!("{context}\n{namespace}")
 }
 
-pub(crate) fn run_with_theme_hex(theme: Theme, theme_hex: &ThemeHex) -> String {
-    let ctx = WidgetContext::from_theme_hex(theme, theme_hex);
-    let theme = ctx.theme;
-
+/// `context/namespace` module, chip coloured by environment (danger=prod,
+/// warning=stage/dev, info=other); nothing without a current context.
+pub(crate) fn module(theme: Theme) -> Option<Module> {
     let cache_path = scoped_cache_path("kubernetes-context", None);
     let cached = cached_or_compute(&cache_path, KUBERNETES_CACHE_TTL_SECS, context_and_namespace);
 
     let mut parts = cached.splitn(2, '\n');
-    let context = match parts.next() {
-        Some(c) if !c.is_empty() => c,
-        _ => return String::new(),
-    };
+    let context = parts.next().filter(|c| !c.is_empty())?;
     let namespace = parts.next().unwrap_or("default");
 
-    let color = context_color(theme, context);
-
-    format!(
-        "{}#[fg={},bg={},bold]󱃾 {}/{}",
-        ctx.reset,
-        theme_hex.color(color),
-        theme_hex.color(theme.surface),
-        context,
-        namespace,
-    )
+    Some(Module {
+        chip: Chip::Color(context_color(theme, context)),
+        icon: "\u{F10FE}",
+        label: vec![Run::plain(theme.foreground, format!("{context}/{namespace}"))],
+    })
 }
 
 #[cfg(test)]

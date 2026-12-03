@@ -27,18 +27,6 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub const fn with_transparent_background(self, enabled: bool) -> Self {
-        if enabled {
-            Self {
-                background: Color::Default,
-                surface_alt: Color::Default,
-                ..self
-            }
-        } else {
-            self
-        }
-    }
-
     pub const fn lookup(self, key: &str) -> Option<Color> {
         match key.as_bytes() {
             b"background" => Some(self.background),

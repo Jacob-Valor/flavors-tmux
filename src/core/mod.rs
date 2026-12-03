@@ -1,9 +1,8 @@
-pub mod cache;
+pub(crate) mod cache;
 pub mod color;
 pub mod theme;
-pub mod theme_loader;
-pub mod util;
-pub mod widget;
+pub(crate) mod theme_loader;
+pub(crate) mod util;
 
-pub use color::{Attrs, BasicColor, Color, Rgb, Style};
+pub use color::{Color, Rgb};
 pub use theme::Theme;

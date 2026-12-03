@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# Git status widget — Bash fallback of `flavors_tmux git-status`.
+# Usage: git-status.sh <pane_path> [--style capsule|calm] [--compact 0|1]
+# One `git status --porcelain=v2 --branch --show-stash` call supplies the
+# branch, ahead/behind, changed/untracked/conflict and stash counts.
+# ---------------------------------------------------------------------------
 set -euo pipefail
-# ---------------------------------------------------------------------------
-# Git status widget — Bash fallback implementation.
-# Uses `git status --porcelain=v2 --branch --show-stash` to consolidate what previously
-# required separate rev-parse, status, rev-list, and diff-filter calls.
-# ---------------------------------------------------------------------------
 
 SHOW_GIT=$(tmux show-option -gv @flavors-tmux_show_git 2>/dev/null || echo 1)
 if [ "$SHOW_GIT" == "0" ]; then
@@ -13,150 +14,84 @@ fi
 
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
 source "$CURRENT_DIR/themes.sh"
+source "$CURRENT_DIR/render.sh"
+parse_render_args "$@"
 
-if [[ -z "$1" ]]; then
+[[ -n "${POSITIONAL[0]:-}" ]] || exit 0
+cd "${POSITIONAL[0]}" || exit 1
+
+# Output cache (mtime TTL, same tradeoff as the Rust binary): a fresh hit
+# skips every git call. Keyed by repo path, style, compact and theme.
+CACHE_PATH=$(cache_file git "$(pwd -P) $STYLE $COMPACT $SELECTED_THEME $TRANSPARENT_THEME")
+if cache_read "$CACHE_PATH" 2; then
 	exit 0
 fi
-cd "$1" || exit 1
-RESET="#[fg=${THEME[foreground]},bg=${THEME[background]},nobold,noitalics,nounderscore,nodim]"
 
-# ---------------------------------------------------------------------------
-# Output cache (mtime TTL, same tradeoff as the Rust binary): a fresh cache
-# hit skips every git/grep/sed/awk call — the whole render is one file read.
-# The final themed output is cached, so staleness is bounded by the TTL.
-# ---------------------------------------------------------------------------
-GIT_CACHE_TTL=2
-GIT_CACHE_KEY=$(printf '%s' "$1" | cksum | awk '{print $1}')
-GIT_CACHE_PATH="/tmp/flavors-tmux-bash-git-${GIT_CACHE_KEY}"
+V2_OUTPUT=$(git status --porcelain=v2 --branch --show-stash 2>/dev/null || git status --porcelain=v2 --branch 2>/dev/null) || exit 0
 
-if [ -f "$GIT_CACHE_PATH" ]; then
-	CACHE_AGE=$(($(date +%s) - $(stat -c %Y "$GIT_CACHE_PATH" 2>/dev/null || echo 0)))
-	if [ "$CACHE_AGE" -ge 0 ] && [ "$CACHE_AGE" -lt "$GIT_CACHE_TTL" ]; then
-		cat "$GIT_CACHE_PATH"
-		exit 0
-	fi
-fi
-
-# Single git invocation replaces: rev-parse, status --porcelain, rev-list --count,
-# and diff --name-only --diff-filter=U.
-V2_OUTPUT=$(git status --porcelain=v2 --branch --show-stash 2>/dev/null || git status --porcelain=v2 --branch 2>/dev/null) || {
-	exit 0 # Not a git repo
-}
-
-# --- Parse porcelain v2 headers ---
 BRANCH=$(echo "$V2_OUTPUT" | grep "^# branch.head " | cut -d' ' -f3-) || true
-if [[ "$BRANCH" == "(detached)" ]]; then
+if [[ -z "$BRANCH" || "$BRANCH" == "(detached)" ]]; then
 	exit 0
 fi
-if [[ -z "$BRANCH" ]]; then
-	exit 0
-fi
-
 if [[ ${#BRANCH} -gt 25 ]]; then
 	BRANCH="${BRANCH:0:25}..."
 fi
 
-AHEAD_COUNT=0
-BEHIND_COUNT=0
+AHEAD=0
+BEHIND=0
 AB_LINE=$(echo "$V2_OUTPUT" | grep "^# branch.ab ") || true
 if [[ -n "$AB_LINE" ]]; then
-	AHEAD_COUNT=$(echo "$AB_LINE" | sed -n 's/.*+\([0-9]*\).*/\1/p')
-	BEHIND_COUNT=$(echo "$AB_LINE" | sed -n 's/.*-\([0-9]*\).*/\1/p')
-	AHEAD_COUNT=${AHEAD_COUNT:-0}
-	BEHIND_COUNT=${BEHIND_COUNT:-0}
+	AHEAD=$(echo "$AB_LINE" | sed -n 's/.*+\([0-9]*\).*/\1/p')
+	BEHIND=$(echo "$AB_LINE" | sed -n 's/.*-\([0-9]*\).*/\1/p')
+	AHEAD=${AHEAD:-0}
+	BEHIND=${BEHIND:-0}
 fi
 
-# --- Count file entries ---
-# Changed: entries starting with 1 or 2 where XY != ".."
-# The XY pair is at position 3-4 (after "1 " or "2 ")
-CHANGED_COUNT=$(echo "$V2_OUTPUT" | grep -E "^[12] " | grep -cvE "^[12] \.\. ") || true
-UNTRACKED_COUNT=$(echo "$V2_OUTPUT" | grep -c "^?") || true
-CONFLICT_COUNT=$(echo "$V2_OUTPUT" | grep -c "^u") || true
+# Changed: ordinary/renamed entries whose XY pair is not "..".
+CHANGED=$(echo "$V2_OUTPUT" | grep -E "^[12] " | grep -cvE "^[12] \.\. ") || true
+UNTRACKED=$(echo "$V2_OUTPUT" | grep -c "^?") || true
+CONFLICTS=$(echo "$V2_OUTPUT" | grep -c "^u") || true
+STASH=$(echo "$V2_OUTPUT" | sed -n 's/^# stash //p') || true
+STASH=${STASH:-0}
 
-# --- Diff stats (only if changed) ---
-INSERTIONS_COUNT=0
-DELETIONS_COUNT=0
-
-SYNC_MODE=0
-
-if [[ $CHANGED_COUNT -gt 0 ]]; then
-	read -r CHANGED INSERTIONS DELETIONS < <(git diff --numstat HEAD 2>/dev/null | awk 'NF==3 {changed+=1; ins+=$1; del+=$2} END {printf("%d %d %d", changed, ins, del)}') || true
-	DIFF_COUNTS=("$CHANGED" "$INSERTIONS" "$DELETIONS")
-	INSERTIONS_COUNT=${DIFF_COUNTS[1]:-0}
-	DELETIONS_COUNT=${DIFF_COUNTS[2]:-0}
-	SYNC_MODE=1
+INSERTIONS=0
+DELETIONS=0
+if [[ $CHANGED -gt 0 ]]; then
+	read -r INSERTIONS DELETIONS < <(git diff --numstat HEAD 2>/dev/null | awk 'NF==3 {ins+=$1; del+=$2} END {printf("%d %d", ins, del)}') || true
+	INSERTIONS=${INSERTIONS:-0}
+	DELETIONS=${DELETIONS:-0}
 fi
 
-# --- Stash count ---
-STASH_COUNT=$(echo "$V2_OUTPUT" | sed -n 's/^# stash //p') || true
-STASH_COUNT=${STASH_COUNT:-0}
-
-# --- Build status segments ---
-STATUS_CHANGED=""
-STATUS_INSERTIONS=""
-STATUS_DELETIONS=""
-STATUS_UNTRACKED=""
-STATUS_STASH=""
-STATUS_CONFLICT=""
-STATUS_AHEAD=""
-STATUS_BEHIND=""
-
-if [[ $CHANGED_COUNT -gt 0 ]]; then
-	STATUS_CHANGED=" #[fg=${THEME[warning]},bg=${THEME[surface]},bold] ${CHANGED_COUNT}"
+if ((CONFLICTS > 0 || BEHIND > 0)); then
+	CHIP=${THEME[danger]}
+elif ((CHANGED > 0 || UNTRACKED > 0 || STASH > 0 || AHEAD > 0)); then
+	CHIP=${THEME[warning]}
+else
+	CHIP=${THEME[success]}
 fi
 
-if [[ $INSERTIONS_COUNT -gt 0 ]]; then
-	STATUS_INSERTIONS=" #[fg=${THEME[success]},bg=${THEME[surface]},bold] ${INSERTIONS_COUNT}"
+LABEL=""
+if [[ "$COMPACT" == 0 ]]; then
+	LABEL=$(run_bold "${THEME[foreground]}" "${BRANCH//#/##}")
 fi
 
-if [[ $DELETIONS_COUNT -gt 0 ]]; then
-	STATUS_DELETIONS=" #[fg=${THEME[danger]},bg=${THEME[surface]},bold] ${DELETIONS_COUNT}"
-fi
+# count_run COLOR TEXT: a bold count run; in compact mode the first run
+# starts without its leading space.
+count_run() {
+	local sep=" "
+	[[ -z "$LABEL" ]] && sep=""
+	LABEL+=$(run_bold "$1" "${sep}$2")
+}
+((CHANGED > 0)) && count_run "${THEME[warning]}" " ${CHANGED}"
+((INSERTIONS > 0)) && count_run "${THEME[success]}" " ${INSERTIONS}"
+((DELETIONS > 0)) && count_run "${THEME[danger]}" " ${DELETIONS}"
+((UNTRACKED > 0)) && count_run "${THEME[muted]}" " ${UNTRACKED}"
+((STASH > 0)) && count_run "${THEME[info_bright]}" " ${STASH}"
+((CONFLICTS > 0)) && count_run "${THEME[danger_bright]}" "󰅘 ${CONFLICTS}"
+((AHEAD > 0)) && count_run "${THEME[info_bright]}" "↑${AHEAD}"
+((BEHIND > 0)) && count_run "${THEME[danger]}" "↓${BEHIND}"
 
-if [[ $UNTRACKED_COUNT -gt 0 ]]; then
-	STATUS_UNTRACKED=" #[fg=${THEME[muted]},bg=${THEME[surface]},bold] ${UNTRACKED_COUNT}"
-fi
-
-if [[ $STASH_COUNT -gt 0 ]]; then
-	STATUS_STASH=" #[fg=${THEME[info_bright]},bg=${THEME[surface]},bold] ${STASH_COUNT}"
-fi
-
-if [[ $CONFLICT_COUNT -gt 0 ]]; then
-	STATUS_CONFLICT=" #[fg=${THEME[danger_bright]},bg=${THEME[surface]},bold]󰅘 ${CONFLICT_COUNT}"
-fi
-
-if [[ $AHEAD_COUNT -gt 0 ]]; then
-	STATUS_AHEAD=" #[fg=${THEME[info_bright]},bg=${THEME[surface]},bold]↑${AHEAD_COUNT}"
-fi
-
-if [[ $BEHIND_COUNT -gt 0 ]]; then
-	STATUS_BEHIND=" #[fg=${THEME[danger]},bg=${THEME[surface]},bold]↓${BEHIND_COUNT}"
-fi
-
-if [[ $SYNC_MODE -eq 0 ]]; then
-	if [[ $AHEAD_COUNT -gt 0 ]]; then
-		SYNC_MODE=2
-	elif [[ $BEHIND_COUNT -gt 0 ]]; then
-		SYNC_MODE=3
-	fi
-fi
-
-case "$SYNC_MODE" in
-1)
-	REMOTE_STATUS="$RESET#[bg=${THEME[surface]},fg=${THEME[danger_bright]},bold]▒ 󱓎"
-	;;
-2)
-	REMOTE_STATUS="$RESET#[bg=${THEME[surface]},fg=${THEME[danger]},bold]▒ 󰛃"
-	;;
-3)
-	REMOTE_STATUS="$RESET#[bg=${THEME[surface]},fg=${THEME[info_bright]},bold]▒ 󰛀"
-	;;
-*)
-	REMOTE_STATUS="$RESET#[bg=${THEME[surface]},fg=${THEME[success]},bold]▒ "
-	;;
-esac
-
-echo "$REMOTE_STATUS #[fg=${THEME[foreground]},bg=${THEME[surface]},bold]$BRANCH$STATUS_CHANGED$STATUS_INSERTIONS$STATUS_DELETIONS$STATUS_UNTRACKED$STATUS_STASH$STATUS_CONFLICT$STATUS_AHEAD$STATUS_BEHIND " >"$GIT_CACHE_PATH.tmp"
-mv "$GIT_CACHE_PATH.tmp" "$GIT_CACHE_PATH" 2>/dev/null || true
-cat "$GIT_CACHE_PATH"
+OUTPUT="$(render_module "$STYLE" "$CHIP" "$CHIP_FG" "" "$LABEL")$(render_gap "$STYLE")"
+printf '%s\n' "$OUTPUT"
+cache_write "$CACHE_PATH" "$OUTPUT"
 exit 0

@@ -2,7 +2,7 @@ use crate::core::{Color, Theme};
 
 pub const THEME: Theme = Theme {
     background: Color::hex(0x002b36),
-    foreground: Color::hex(0x839496),
+    foreground: Color::hex(0x93a1a1),
     surface: Color::hex(0x073642),
     surface_alt: Color::hex(0x002b36),
     primary: Color::hex(0x268bd2),

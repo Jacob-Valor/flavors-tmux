@@ -1,9 +1,11 @@
 use std::env;
 use std::process::Command;
 
-use crate::core::widget::WidgetContext;
 use crate::core::Theme;
-use crate::tmux_renderer::ThemeHex;
+use crate::tmux_renderer::{Chip, Module, Run};
+
+const SSH_ICON: &str = "\u{F292}";
+const GPG_ICON: &str = "\u{F023}";
 
 /// Check whether the SSH agent is running and count loaded keys.
 /// Returns `None` when the agent socket is absent or the command fails,
@@ -12,21 +14,14 @@ fn check_ssh_agent() -> Option<usize> {
     env::var_os("SSH_AUTH_SOCK")?;
 
     let output = Command::new("ssh-add").arg("-l").output().ok()?;
-    if !output.status.success() {
-        return None;
+    // Exit 1 = agent reachable but holds no identities; 2 = no agent.
+    match output.status.code() {
+        Some(0) => {}
+        Some(1) => return Some(0),
+        _ => return None,
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let trimmed = stdout.trim();
-
-    if trimmed.is_empty() {
-        return Some(0);
-    }
-    // ssh-add -l prints "The agent has no identities." when empty.
-    if trimmed.contains("no identities") {
-        return Some(0);
-    }
-
-    Some(trimmed.lines().filter(|line| !line.is_empty()).count())
+    Some(stdout.lines().filter(|line| !line.trim().is_empty()).count())
 }
 
 /// Check whether the GPG agent is running by attempting a connection.
@@ -38,55 +33,57 @@ fn check_gpg_agent() -> bool {
         .unwrap_or(false)
 }
 
-/// Render the GPG/SSH agent status widget.
-/// Shows ` <count>` and/or `` segments with color-coded status.
-pub fn run(theme: Theme) -> String {
-    let theme_hex = ThemeHex::from_theme(theme);
-    run_with_theme_hex(theme, &theme_hex)
+/// Agent module: SSH key count (chip success with keys, warning without)
+/// plus a GPG lock when its agent runs; GPG alone shows just the lock.
+pub(crate) fn module(theme: Theme) -> Option<Module> {
+    build(theme, check_ssh_agent(), check_gpg_agent())
 }
 
-pub(crate) fn run_with_theme_hex(theme: Theme, theme_hex: &ThemeHex) -> String {
-    let ctx = WidgetContext::from_theme_hex(theme, theme_hex);
-    let theme = ctx.theme;
-
-    let ssh_count = check_ssh_agent();
-    let gpg_running = check_gpg_agent();
-
-    if ssh_count.is_none() && !gpg_running {
-        return String::new();
-    }
-
-    let bg = theme_hex.color(theme.surface);
-    let mut result = String::new();
-    let mut first = true;
-
-    if let Some(count) = ssh_count {
-        let color = if count > 0 {
-            theme.success
-        } else {
-            theme.warning
-        };
-        result.push_str(&format!(
-            "{}#[fg={},bg={},bold] {}",
-            ctx.reset,
-            theme_hex.color(color),
-            bg,
-            count,
-        ));
-        first = false;
-    }
-
-    if gpg_running {
-        if !first {
-            result.push(' ');
+fn build(theme: Theme, ssh_count: Option<usize>, gpg_running: bool) -> Option<Module> {
+    match ssh_count {
+        Some(count) => {
+            let mut label = vec![Run::plain(theme.foreground, count.to_string())];
+            if gpg_running {
+                label.push(Run::plain(theme.foreground, concat!(" ", "\u{F023}")));
+            }
+            Some(Module {
+                chip: Chip::Color(if count > 0 { theme.success } else { theme.warning }),
+                icon: SSH_ICON,
+                label,
+            })
         }
-        result.push_str(&format!(
-            "{}#[fg={},bg={},bold]",
-            ctx.reset,
-            theme_hex.color(theme.success),
-            bg,
-        ));
+        None if gpg_running => Some(Module {
+            chip: Chip::Color(theme.success),
+            icon: GPG_ICON,
+            label: Vec::new(),
+        }),
+        None => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::themes;
+
+    #[test]
+    fn ssh_without_keys_warns_and_appends_gpg_lock() {
+        let t = themes::HARD;
+        let module = build(t, Some(0), true).unwrap();
+        assert_eq!(Chip::Color(t.warning), module.chip);
+        assert_eq!(SSH_ICON, module.icon);
+        assert_eq!(
+            vec![Run::plain(t.foreground, "0"), Run::plain(t.foreground, " \u{F023}")],
+            module.label
+        );
     }
 
-    result
+    #[test]
+    fn gpg_alone_is_an_icon_only_success_chip_and_nothing_is_none() {
+        let t = themes::HARD;
+        let module = build(t, None, true).unwrap();
+        assert_eq!((Chip::Color(t.success), GPG_ICON), (module.chip, module.icon));
+        assert!(module.label.is_empty());
+        assert_eq!(None, build(t, None, false));
+    }
 }

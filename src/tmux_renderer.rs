@@ -1,40 +1,57 @@
-use std::borrow::Cow;
-use std::fmt::{self, Write};
+//! Theme colour strings and the one module renderer every widget goes
+//! through: a [`Module`] becomes a capsule or a calm segment, byte for byte
+//! the same as the Bash fallback (`scripts/render.sh`).
 
-use crate::core::{BasicColor, Color, Rgb, Style, Theme};
+use std::borrow::Cow;
+use std::fmt::Write;
+
+use crate::core::{Color, Rgb, Theme};
+
+const CAP_L: &str = "\u{E0B6}";
+const CAP_R: &str = "\u{E0B4}";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ThemeHex {
     theme: Theme,
-    pub background: String,
-    pub foreground: String,
-    pub surface: String,
-    pub surface_alt: String,
-    pub primary: String,
-    pub primary_bright: String,
-    pub on_primary: String,
-    pub on_primary_bright: String,
-    pub success: String,
-    pub success_bright: String,
-    pub danger: String,
-    pub danger_bright: String,
-    pub warning: String,
-    pub info: String,
-    pub info_bright: String,
-    pub accent: String,
-    pub accent_bright: String,
-    pub emphasis: String,
-    pub muted: String,
-    pub forge_github: String,
-    pub forge_gitlab: String,
-    pub forge_codeberg: String,
+    /// Status bar colour: `background`, or `default` when transparent.
+    bar: String,
+    background: String,
+    foreground: String,
+    surface: String,
+    surface_alt: String,
+    primary: String,
+    primary_bright: String,
+    on_primary: String,
+    on_primary_bright: String,
+    success: String,
+    success_bright: String,
+    danger: String,
+    danger_bright: String,
+    warning: String,
+    info: String,
+    info_bright: String,
+    accent: String,
+    accent_bright: String,
+    emphasis: String,
+    muted: String,
+    forge_github: String,
+    forge_gitlab: String,
+    forge_codeberg: String,
 }
 
 impl ThemeHex {
-    pub fn from_theme(theme: Theme) -> Self {
+    /// `transparent` only swaps the bar colour for `default`; every other
+    /// colour (including the chip glyph's `background`) stays opaque.
+    pub fn new(theme: Theme, transparent: bool) -> Self {
+        let background = color_hex_string(theme.background);
         Self {
             theme,
-            background: color_hex_string(theme.background),
+            bar: if transparent {
+                String::from("default")
+            } else {
+                background.clone()
+            },
+            background,
             foreground: color_hex_string(theme.foreground),
             surface: color_hex_string(theme.surface),
             surface_alt: color_hex_string(theme.surface_alt),
@@ -59,151 +76,74 @@ impl ThemeHex {
         }
     }
 
+    pub const fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    pub fn bar(&self) -> &str {
+        &self.bar
+    }
+
     pub fn color(&self, color: Color) -> Cow<'_, str> {
-        if color == self.theme.background {
-            Cow::Borrowed(&self.background)
-        } else if color == self.theme.foreground {
-            Cow::Borrowed(&self.foreground)
-        } else if color == self.theme.surface {
-            Cow::Borrowed(&self.surface)
-        } else if color == self.theme.surface_alt {
-            Cow::Borrowed(&self.surface_alt)
-        } else if color == self.theme.primary {
-            Cow::Borrowed(&self.primary)
-        } else if color == self.theme.primary_bright {
-            Cow::Borrowed(&self.primary_bright)
-        } else if color == self.theme.on_primary {
-            Cow::Borrowed(&self.on_primary)
-        } else if color == self.theme.on_primary_bright {
-            Cow::Borrowed(&self.on_primary_bright)
-        } else if color == self.theme.success {
-            Cow::Borrowed(&self.success)
-        } else if color == self.theme.success_bright {
-            Cow::Borrowed(&self.success_bright)
-        } else if color == self.theme.danger {
-            Cow::Borrowed(&self.danger)
-        } else if color == self.theme.danger_bright {
-            Cow::Borrowed(&self.danger_bright)
-        } else if color == self.theme.warning {
-            Cow::Borrowed(&self.warning)
-        } else if color == self.theme.info {
-            Cow::Borrowed(&self.info)
-        } else if color == self.theme.info_bright {
-            Cow::Borrowed(&self.info_bright)
-        } else if color == self.theme.accent {
-            Cow::Borrowed(&self.accent)
-        } else if color == self.theme.accent_bright {
-            Cow::Borrowed(&self.accent_bright)
-        } else if color == self.theme.emphasis {
-            Cow::Borrowed(&self.emphasis)
-        } else if color == self.theme.muted {
-            Cow::Borrowed(&self.muted)
-        } else if color == self.theme.forge_github {
-            Cow::Borrowed(&self.forge_github)
-        } else if color == self.theme.forge_gitlab {
-            Cow::Borrowed(&self.forge_gitlab)
-        } else if color == self.theme.forge_codeberg {
-            Cow::Borrowed(&self.forge_codeberg)
+        let t = &self.theme;
+        let s = if color == t.background {
+            &self.background
+        } else if color == t.foreground {
+            &self.foreground
+        } else if color == t.surface {
+            &self.surface
+        } else if color == t.surface_alt {
+            &self.surface_alt
+        } else if color == t.primary {
+            &self.primary
+        } else if color == t.primary_bright {
+            &self.primary_bright
+        } else if color == t.on_primary {
+            &self.on_primary
+        } else if color == t.on_primary_bright {
+            &self.on_primary_bright
+        } else if color == t.success {
+            &self.success
+        } else if color == t.success_bright {
+            &self.success_bright
+        } else if color == t.danger {
+            &self.danger
+        } else if color == t.danger_bright {
+            &self.danger_bright
+        } else if color == t.warning {
+            &self.warning
+        } else if color == t.info {
+            &self.info
+        } else if color == t.info_bright {
+            &self.info_bright
+        } else if color == t.accent {
+            &self.accent
+        } else if color == t.accent_bright {
+            &self.accent_bright
+        } else if color == t.emphasis {
+            &self.emphasis
+        } else if color == t.muted {
+            &self.muted
+        } else if color == t.forge_github {
+            &self.forge_github
+        } else if color == t.forge_gitlab {
+            &self.forge_gitlab
+        } else if color == t.forge_codeberg {
+            &self.forge_codeberg
         } else {
-            match color {
+            return match color {
                 Color::Default => Cow::Borrowed("default"),
-                Color::Basic(basic) => Cow::Borrowed(basic_color_hex(basic)),
-                Color::Rgb(_) | Color::Palette(_) => Cow::Owned(color_hex_string(color)),
-            }
-        }
-    }
-}
-
-pub fn write_style(style: Style, writer: &mut impl Write) -> fmt::Result {
-    let mut started = false;
-
-    macro_rules! flush_prefix {
-        () => {{
-            if !started {
-                writer.write_str("#[")?;
-                started = true;
-            } else {
-                writer.write_char(',')?;
-            }
-        }};
-    }
-
-    match style.fg {
-        Color::Default => {}
-        color => {
-            flush_prefix!();
-            write!(writer, "fg={}", color_hex_string(color))?;
-        }
-    }
-
-    match style.bg {
-        Color::Default => {}
-        color => {
-            flush_prefix!();
-            write!(writer, "bg={}", color_hex_string(color))?;
-        }
-    }
-
-    macro_rules! write_attr {
-        ($attr:ident, $label:expr) => {
-            if style.attrs.$attr {
-                flush_prefix!();
-                writer.write_str($label)?;
-            }
+                Color::Rgb(rgb) => Cow::Owned(rgb_hex_string(rgb)),
+            };
         };
+        Cow::Borrowed(s)
     }
-
-    write_attr!(bold, "bold");
-    write_attr!(dim, "dim");
-    write_attr!(italic, "italic");
-    write_attr!(underline, "underscore");
-    write_attr!(blink, "blink");
-    write_attr!(reverse, "reverse");
-    write_attr!(strikethrough, "strikethrough");
-    write_attr!(hidden, "hidden");
-
-    if started {
-        writer.write_char(']')?;
-    }
-    Ok(())
-}
-
-pub fn write_reset(fg: Color, bg: Color, writer: &mut impl Write) -> fmt::Result {
-    write!(
-        writer,
-        "#[fg={},bg={},nobold,noitalics,nounderscore,nodim]",
-        color_hex_string(fg),
-        color_hex_string(bg)
-    )
-}
-
-pub fn reset_string(fg: Color, bg: Color) -> String {
-    format!(
-        "#[fg={},bg={},nobold,noitalics,nounderscore,nodim]",
-        color_hex_string(fg),
-        color_hex_string(bg)
-    )
 }
 
 pub fn color_hex_string(color: Color) -> String {
     match color {
         Color::Default => String::from("default"),
         Color::Rgb(rgb) => rgb_hex_string(rgb),
-        Color::Basic(basic) => format!("colour{}", basic.tmux_index()),
-        Color::Palette(palette) => format!("colour{palette}"),
-    }
-}
-
-const fn basic_color_hex(color: BasicColor) -> &'static str {
-    match color {
-        BasicColor::Black => "colour0",
-        BasicColor::Red => "colour1",
-        BasicColor::Green => "colour2",
-        BasicColor::Yellow => "colour3",
-        BasicColor::Blue => "colour4",
-        BasicColor::Magenta => "colour5",
-        BasicColor::Cyan => "colour6",
-        BasicColor::White => "colour7",
     }
 }
 
@@ -211,47 +151,144 @@ fn rgb_hex_string(rgb: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb.r, rgb.g, rgb.b)
 }
 
+/// `@flavors-tmux_style`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Style {
+    #[default]
+    Capsule,
+    Calm,
+}
+
+impl Style {
+    pub const fn from_str(value: &str) -> Option<Self> {
+        match value.as_bytes() {
+            b"capsule" => Some(Self::Capsule),
+            b"calm" => Some(Self::Calm),
+            _ => None,
+        }
+    }
+}
+
+/// Icon chip of a module: a solid colour with the glyph in `background`, or
+/// the neutral quiet chip (`surface` with a `muted` glyph).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Chip {
+    Color(Color),
+    Quiet,
+}
+
+/// One coloured stretch of label text: `#[fg={color},bold|nobold]{text}`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Run {
+    pub color: Color,
+    pub bold: bool,
+    pub text: Cow<'static, str>,
+}
+
+impl Run {
+    pub fn bold(color: Color, text: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            color,
+            bold: true,
+            text: text.into(),
+        }
+    }
+
+    pub fn plain(color: Color, text: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            color,
+            bold: false,
+            text: text.into(),
+        }
+    }
+}
+
+/// A status-line module: chip + icon + label runs. Widgets build one and
+/// [`render_module`] turns it into tmux format for the active [`Style`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Module {
+    pub chip: Chip,
+    pub icon: &'static str,
+    pub label: Vec<Run>,
+}
+
+fn push_label(out: &mut String, hex: &ThemeHex, label: &[Run]) {
+    for run in label {
+        let _ = write!(
+            out,
+            "#[fg={},{}]{}",
+            hex.color(run.color),
+            if run.bold { "bold" } else { "nobold" },
+            run.text,
+        );
+    }
+}
+
+/// Append `module` in the given style (no trailing gap).
+pub fn render_module(out: &mut String, hex: &ThemeHex, style: Style, module: &Module) {
+    let theme = hex.theme();
+    let bar = hex.bar();
+    match style {
+        Style::Capsule => {
+            let (chip_bg, chip_fg) = match module.chip {
+                Chip::Color(color) => (color, theme.background),
+                Chip::Quiet => (theme.surface, theme.muted),
+            };
+            let chip_bg = hex.color(chip_bg);
+            let surface = hex.color(theme.surface);
+            let _ = write!(
+                out,
+                "#[fg={chip_bg},bg={bar},nobold]{CAP_L}#[fg={},bg={chip_bg},bold]{} #[fg={},bg={surface},nobold] ",
+                hex.color(chip_fg),
+                module.icon,
+                hex.color(theme.foreground),
+            );
+            push_label(out, hex, &module.label);
+            let _ = write!(out, "#[fg={surface},bg={bar},nobold]{CAP_R}");
+        }
+        Style::Calm => {
+            let icon_color = match module.chip {
+                Chip::Color(color) => color,
+                Chip::Quiet => theme.muted,
+            };
+            let _ = write!(
+                out,
+                "#[fg={},bg={bar},bold]{} ",
+                hex.color(icon_color),
+                module.icon,
+            );
+            push_label(out, hex, &module.label);
+        }
+    }
+}
+
+/// Gap after a module: one space for capsules, the muted `·` separator for calm.
+pub fn push_gap(out: &mut String, hex: &ThemeHex, style: Style) {
+    match style {
+        Style::Capsule => out.push(' '),
+        Style::Calm => {
+            let _ = write!(
+                out,
+                "#[fg={},bg={},nobold] · ",
+                hex.color(hex.theme().muted),
+                hex.bar(),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::themes;
 
-    #[test]
-    fn write_reset_produces_correct_tmux_format() -> fmt::Result {
-        let mut output = String::new();
-        write_reset(Color::hex(0x1b1b1b), Color::hex(0xfbf1c7), &mut output)?;
-        assert!(output.starts_with("#[fg=#1b1b1b,bg=#fbf1c7"));
-        assert!(output.contains("nobold"));
-        assert!(output.contains("noitalics"));
-        Ok(())
-    }
-
-    #[test]
-    fn write_style_handles_bold_italic_fg_in_combined_format() -> fmt::Result {
-        let mut output = String::new();
-        let style = Style::DEFAULT.set_fg(Color::hex(0x3fb950)).bold().italic();
-        write_style(style, &mut output)?;
-        assert_eq!("#[fg=#3fb950,bold,italic]", output);
-        Ok(())
-    }
-
-    #[test]
-    fn write_style_handles_fg_bg_dim() -> fmt::Result {
-        let mut output = String::new();
-        let style = Style::DEFAULT
-            .set_fg(Color::hex(0xfbf1c7))
-            .set_bg(Color::hex(0x1b1b1b))
-            .dim();
-        write_style(style, &mut output)?;
-        assert_eq!("#[fg=#fbf1c7,bg=#1b1b1b,dim]", output);
-        Ok(())
-    }
-
-    #[test]
-    fn write_style_empty_style_writes_nothing() -> fmt::Result {
-        let mut output = String::new();
-        write_style(Style::DEFAULT, &mut output)?;
-        assert_eq!("", output);
-        Ok(())
+    fn sample() -> Module {
+        let t = themes::HARD;
+        Module {
+            chip: Chip::Color(t.success),
+            icon: "\u{F418}",
+            label: vec![Run::bold(t.foreground, "main"), Run::plain(t.warning, " 3")],
+        }
     }
 
     #[test]
@@ -262,12 +299,85 @@ mod tests {
 
     #[test]
     fn theme_hex_reuses_precomputed_theme_color_strings() {
-        let theme = crate::themes::hard::THEME;
-        let hex = ThemeHex::from_theme(theme);
+        let theme = themes::HARD;
+        let hex = ThemeHex::new(theme, false);
 
         assert_eq!("#1b1b1b", hex.color(theme.background));
+        assert_eq!("#1b1b1b", hex.bar());
         assert_eq!("#fbf1c7", hex.color(theme.foreground));
         assert_eq!("default", hex.color(Color::Default));
-        assert_eq!("colour1", hex.color(Color::Basic(BasicColor::Red)));
+        assert_eq!("#123456", hex.color(Color::hex(0x123456)));
+    }
+
+    #[test]
+    fn capsule_renders_exact_bytes() {
+        let hex = ThemeHex::new(themes::HARD, false);
+        let mut out = String::new();
+        render_module(&mut out, &hex, Style::Capsule, &sample());
+        assert_eq!(
+            "#[fg=#98971a,bg=#1b1b1b,nobold]\u{E0B6}#[fg=#1b1b1b,bg=#98971a,bold]\u{F418} \
+             #[fg=#fbf1c7,bg=#282828,nobold] #[fg=#fbf1c7,bold]main#[fg=#d79921,nobold] 3\
+             #[fg=#282828,bg=#1b1b1b,nobold]\u{E0B4}",
+            out
+        );
+    }
+
+    #[test]
+    fn transparent_capsule_uses_default_bar_but_opaque_chip_glyph() {
+        let hex = ThemeHex::new(themes::HARD, true);
+        let mut out = String::new();
+        render_module(&mut out, &hex, Style::Capsule, &sample());
+        assert_eq!(
+            "#[fg=#98971a,bg=default,nobold]\u{E0B6}#[fg=#1b1b1b,bg=#98971a,bold]\u{F418} \
+             #[fg=#fbf1c7,bg=#282828,nobold] #[fg=#fbf1c7,bold]main#[fg=#d79921,nobold] 3\
+             #[fg=#282828,bg=default,nobold]\u{E0B4}",
+            out
+        );
+    }
+
+    #[test]
+    fn quiet_capsule_uses_surface_chip_and_muted_glyph() {
+        let t = themes::HARD;
+        let hex = ThemeHex::new(t, false);
+        let module = Module {
+            chip: Chip::Quiet,
+            icon: "\u{F0954}",
+            label: vec![Run::bold(t.emphasis, "18:30")],
+        };
+        let mut out = String::new();
+        render_module(&mut out, &hex, Style::Capsule, &module);
+        assert_eq!(
+            format!(
+                "#[fg=#282828,bg=#1b1b1b,nobold]\u{E0B6}#[fg={muted},bg=#282828,bold]\u{F0954} \
+                 #[fg=#fbf1c7,bg=#282828,nobold] #[fg={emph},bold]18:30\
+                 #[fg=#282828,bg=#1b1b1b,nobold]\u{E0B4}",
+                muted = hex.color(t.muted),
+                emph = hex.color(t.emphasis),
+            ),
+            out
+        );
+    }
+
+    #[test]
+    fn calm_renders_icon_on_bar_then_runs_and_muted_gap() {
+        let t = themes::HARD;
+        let hex = ThemeHex::new(t, false);
+        let mut out = String::new();
+        render_module(&mut out, &hex, Style::Calm, &sample());
+        push_gap(&mut out, &hex, Style::Calm);
+        let quiet = Module {
+            chip: Chip::Quiet,
+            icon: "\u{F0954}",
+            label: Vec::new(),
+        };
+        render_module(&mut out, &hex, Style::Calm, &quiet);
+        assert_eq!(
+            format!(
+                "#[fg=#98971a,bg=#1b1b1b,bold]\u{F418} #[fg=#fbf1c7,bold]main#[fg=#d79921,nobold] 3\
+                 #[fg={muted},bg=#1b1b1b,nobold] · #[fg={muted},bg=#1b1b1b,bold]\u{F0954} ",
+                muted = hex.color(t.muted),
+            ),
+            out
+        );
     }
 }
