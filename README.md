@@ -1,70 +1,89 @@
+<div align="center">
+
 # Flavors Tmux
 
-![Flavors Tmux overview](screenshots/overview.png)
+**A multi-palette tmux theme with Nerd Font icons, semantic colours and optional Git, forge, battery, CPU and Kubernetes widgets.**
 
-**Flavors Tmux** is a clean, multi-palette tmux theme with Nerd Font icons,
-semantic colors, and optional status widgets for Git, GitHub/GitLab, battery,
-CPU/memory, Kubernetes, and more.
+[![CI](https://github.com/Jacob-Valor/flavors-tmux/actions/workflows/ci.yml/badge.svg)](https://github.com/Jacob-Valor/flavors-tmux/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/Jacob-Valor/flavors-tmux)](https://github.com/Jacob-Valor/flavors-tmux/releases/latest)
 
-It started from a Gruvbox-inspired style and now includes several familiar
-flavors: Gruvbox Hard, Medium, Soft, Light, Tokyo Night, Catppuccin, Dracula,
-Nord, GitHub Dark, One Dark, Solarized Dark, Solarized Light, Monokai,
-Monokai Nebula, GitHub Light, Ayu Dark, Ayu Light, Flexoki Dark, Flexoki Light,
-Rose Pine, Rose Pine Dawn, Everforest, and Kanagawa.
+![Palette previews of all 23 built-in themes](screenshots/themes.svg)
+
+<sub>Capsule mock-ups of all 23 built-in themes: each row shows the OS-icon session chip, the active and inactive windows and state-coloured widget capsules in that palette, generated from the theme registry by <code>cargo run --bin codegen -- .</code></sub>
+
+</div>
+
+## Quick start
+
+```tmux
+set -g @plugin "Jacob-Valor/flavors-tmux"
+set -g @flavors-tmux_theme "tokyonight"
+# then press prefix + I to install
+```
 
 ## Features
 
-- **Built-in themes** — Twenty-three color flavors plus user-defined custom themes via JSON
-- **Git status** — Branch, change, insert, delete, untracked, stash, conflict, ahead/behind, push, and pull indicators
-- **Forge widget** — Optional GitHub, GitLab, and Codeberg pull requests, reviews, issues, and bugs
-- **Time** — Configurable 12-hour, 24-hour, or hidden
-- **Battery** — Optional widget with charging/discharging icons
-- **CPU & memory** — Optional widget with color-coded thresholds
-- **Kubernetes** — Optional context and namespace widget with environment color-coding
-- **Current working directory** — Optional widget with Git repo-relative paths
-- **GPG/SSH agent** — Optional status widget
-- **Number styles** — Custom window, pane, and zoom number styles (arabic, superscript, etc.)
-- **Terminal icons** — Custom terminal and active-terminal icons
-- **Transparent bar** — Optional transparent status bar background
+- **23 built-in themes** plus your own palettes as JSON files
+- **Capsule status line**: every widget is a rounded capsule whose icon chip is coloured by state
+- **Git status**: branch, changes, insertions, deletions, untracked files, stashes, conflicts, ahead/behind
+- **Forge widget**: GitHub, GitLab and Codeberg pull requests, reviews, issues, bugs and CI status
+- **Optional widgets**: battery, CPU and memory, Kubernetes context, current directory, GPG/SSH agent; a low-disk warning is on by default
+- **Configurable** style (`capsule` or `calm`), compact width, time format, window number styles, icons and a transparent bar
+- **Native Rust binary** for fast widgets, with a pure Bash fallback
+
+## Themes
+
+| Theme | Variant | Theme | Variant |
+|---|---|---|---|
+| `hard` | dark | `monokai` | dark |
+| `medium` | dark | `monokai_nebula` (default) | dark |
+| `soft` | dark | `github_light` | light |
+| `light` | light | `ayu_dark` | dark |
+| `tokyonight` | dark | `ayu_light` | light |
+| `catppuccin` | dark | `flexoki_dark` | dark |
+| `dracula` | dark | `flexoki_light` | light |
+| `nord` | dark | `rose_pine` | dark |
+| `github_dark` | dark | `rose_pine_dawn` | light |
+| `onedark` | dark | `everforest` | dark |
+| `solarized_dark` | dark | `kanagawa` | dark |
+| `solarized_light` | light | | |
+
+`hard`, `medium`, `soft` and `light` are the Gruvbox flavors. An unknown theme
+name falls back to `monokai_nebula`.
 
 ## Requirements
 
-Required:
-
 - [tmux](https://github.com/tmux/tmux)
-- [Bash](https://www.gnu.org/software/bash/)
-- A [Nerd Font](https://www.nerdfonts.com/) for icon rendering
-
-Recommended for full widget support:
-
-- `git`
-- `gh`, `glab`, or `curl` for forge status widgets
-- `jq` for forge status widgets when using the Bash fallback
+- **Bash 4 or newer.** macOS ships Bash 3.2 as `/bin/bash`; install a current
+  one with `brew install bash`. On older Bash the plugin shows an error message
+  and leaves the bar unstyled.
+- A [Nerd Font](https://www.nerdfonts.com/) in your terminal. Suggested:
+  [OpenMono Nerd](https://github.com/anomalyco/openmono), where every icon and
+  the round capsule caps are exactly one cell wide.
 
 Optional:
 
-- [Rust](https://www.rust-lang.org/) / Cargo — builds a native binary for faster
-  widgets (auto-detected by TPM and manual install)
+- [Rust/Cargo](https://www.rust-lang.org/): when Cargo is available and the
+  native binary is missing or older than the sources, `flavors.tmux` builds it
+  with `cargo build --release` in the background. The Bash scripts render the bar
+  until the build finishes, then the plugin reloads itself and uses the binary.
+  Without Cargo the Bash scripts are used permanently.
+- `git` for the Git widget; `gh`, `glab` or `curl` for the forge widget
+  (`jq` too when the Bash fallback is used)
+- `kubectl`, `ssh-add`, `gpg-connect-agent` for their widgets
 
 ## Installation
 
 ### TPM
 
-Add the plugin to your `.tmux.conf`:
-
 ```tmux
 set -g @plugin "Jacob-Valor/flavors-tmux"
 ```
 
-Then press your TPM prefix followed by `I` to install.
-
-> **Note:** If [Rust/Cargo](https://www.rust-lang.org/) is installed, TPM will automatically
-> build the native binary on install and update for faster widget rendering.
-> Without Cargo, the plugin falls back to Bash scripts.
+Press your prefix followed by `I` to install.
 
 ### Manual
-
-Clone the repository and run the plugin from your `.tmux.conf`:
 
 ```sh
 git clone https://github.com/Jacob-Valor/flavors-tmux ~/.tmux/plugins/flavors-tmux
@@ -74,54 +93,64 @@ git clone https://github.com/Jacob-Valor/flavors-tmux ~/.tmux/plugins/flavors-tm
 run-shell ~/.tmux/plugins/flavors-tmux/flavors.tmux
 ```
 
-Reload tmux after installing:
+Reload with `tmux source-file ~/.tmux.conf`.
 
-```sh
-tmux source-file ~/.tmux.conf
-```
+## Options
 
-## Configuration
+All options use the `@flavors-tmux_` prefix and are set with `set -g`.
+Boolean options take `1` or `0`.
 
-All options use the `@flavors-tmux_` prefix.
+| Option | Default | Values | Description |
+|---|---|---|---|
+| `theme` | `monokai_nebula` | theme name or custom theme | Colour palette |
+| `transparent` | `0` | `0`, `1` | Use the terminal background for the bar |
+| `terminal_icon` | `` | any text | Shown instead of the number on inactive windows when `window_id_style` is `hide` |
+| `active_terminal_icon` | `` | any text | Shown instead of the number on the active window when `window_id_style` is `hide` |
+| `window_id_style` | `hsquare` | `arabic`, `earabic`, `fsquare`, `hsquare`, `dsquare`, `super`, `sub`, `hide` | Window number style |
+| `style` | `capsule` | `capsule`, `calm` | `calm` drops the capsules: coloured icons and text on the bar, modules separated by `·` |
+| `compact_width` | `110` | columns | Below this client width the bar switches to the compact layout |
+| `session_icon` | auto (OS icon) | any text | Overrides the detected OS icon in the session chip |
+| `show_session_in_window` | `0` | `0`, `1` | Prefix the active window name with `session:` |
+| `status_interval` | `15` | 1–3600 | Seconds between status refreshes |
+| `status_left_length` | `80` | integer | tmux `status-left-length` |
+| `status_right_length` | `150` | integer | tmux `status-right-length` |
+| `show_time` | `1` | `0`, `1` | Time widget |
+| `time_format` | `24H` | `24H`, `12H`, `hide` | Time format |
+| `show_git` | `1` | `0`, `1` | Git widget |
+| `show_wbg` | `1` | `0`, `1` | Forge (GitHub/GitLab/Codeberg) widget |
+| `forge_cache_ttl` | `300` | seconds | How long forge results are cached |
+| `show_disk` | `1` | `0`, `1` | Low-disk chip |
+| `disk_threshold` | `10` | percent | Show the disk chip when free space is below this |
+| `show_cpu_memory` | `0` | `0`, `1` | CPU and memory widget |
+| `show_battery_widget` | `0` | `0`, `1` | Battery widget |
+| `battery_name` | empty (auto) | `[A-Za-z0-9_-]+`, e.g. `BAT0` | Battery device |
+| `battery_low_threshold` | `20` | percent | Below this the battery turns red |
+| `show_kubernetes` | `0` | `0`, `1` | Kubernetes context widget |
+| `show_cwd` | `0` | `0`, `1` | Current directory widget |
+| `show_gpg_ssh_agent` | `0` | `0`, `1` | GPG/SSH agent widget |
+| `auto_update` | `0` | `0`, `1` | Check for plugin updates in the background |
+| `auto_update_interval` | `24` | hours | Time between update checks |
+| `auto_update_pull` | `0` | `0`, `1` | Pull updates instead of only notifying |
+| `auto_update_branch` | `main` | branch name | Branch to track |
 
-### Theme
+Malformed numbers and unknown style values fall back to the default.
 
-```tmux
-set -g @flavors-tmux_theme "monokai_nebula"
-set -g @flavors-tmux_transparent 0
-```
+**Removed options:** `separator_style`, `window_status_style` and
+`zoom_id_style` no longer exist in Capsule v2 and are ignored; delete them from
+your config.
 
-Available themes:
+Number styles: `arabic` (`0 1 2`), `earabic` (Eastern Arabic numerals),
+`fsquare`/`hsquare`/`dsquare` (filled, hollow, double square icons), `super`
+(superscript), `sub` (subscript), `hide`.
 
-- `hard`
-- `medium`
-- `soft`
-- `light`
-- `tokyonight`
-- `catppuccin`
-- `dracula`
-- `nord`
-- `github_dark`
-- `onedark`
-- `solarized_dark`
-- `solarized_light`
-- `monokai`
-- `monokai_nebula`
-- `github_light`
-- `ayu_dark`
-- `ayu_light`
-- `flexoki_dark`
-- `flexoki_light`
-- `rose_pine`
-- `rose_pine_dawn`
-- `everforest`
-- `kanagawa`
-
-Set `@flavors-tmux_transparent` to `1` to use your terminal background.
+> **Security note:** `#` in icon values is escaped to `##`, so an icon can't
+> inject tmux formats such as `#(command)`.
 
 ### Custom themes
 
-Create a JSON file at `~/.config/flavors-tmux/themes/<name>.json` to define your own palette:
+Create `~/.config/flavors-tmux/themes/<name>.json` and set
+`@flavors-tmux_theme` to `<name>`. Custom themes take precedence over built-in
+ones with the same name.
 
 ```json
 {
@@ -138,7 +167,6 @@ Create a JSON file at `~/.config/flavors-tmux/themes/<name>.json` to define your
   "danger": "#f85149",
   "danger_bright": "#ff7b72",
   "warning": "#d29922",
-  "warning_bright": "#e3b341",
   "info": "#58a6ff",
   "info_bright": "#79b8ff",
   "accent": "#a371f7",
@@ -151,252 +179,152 @@ Create a JSON file at `~/.config/flavors-tmux/themes/<name>.json` to define your
 }
 ```
 
-Then reference it by name:
-
-```tmux
-set -g @flavors-tmux_theme "mytheme"
-```
-
-Custom themes take precedence over built-in themes. All fields are optional — missing keys fall back to sensible defaults. If `jq` is available, Bash fallback scripts can also load custom themes.
-
-### Icons
-
-```tmux
-set -g @flavors-tmux_terminal_icon ""
-set -g @flavors-tmux_active_terminal_icon ""
-```
-
-> **Security note:** `#` characters in icon values are automatically escaped to
-> `##` to prevent tmux format injection (`#(command)` execution). This is
-> transparent — use `#` as you normally would in Nerd Font icon names.
-
-### Number styles
-
-```tmux
-set -g @flavors-tmux_window_id_style "hsquare"
-set -g @flavors-tmux_zoom_id_style "dsquare"
-```
-
-Available styles:
-
-- `arabic` — `0 1 2 3`
-- `earabic` — Eastern Arabic numerals
-- `fsquare` — filled square icons
-- `hsquare` — hollow square icons
-- `dsquare` — double square icons
-- `super` — superscript numbers
-- `sub` — subscript numbers
-- `hide` — hide the number
-
-`@flavors-tmux_window_id_style` styles the window number; `@flavors-tmux_zoom_id_style`
-styles the pane number shown when a window is zoomed. Pane numbers are hidden
-outside zoomed windows (the former `@flavors-tmux_pane_id_style` option is
-removed).
+Every key is optional; missing keys fall back to defaults, and `surface_alt`
+defaults to `background`. The Bash fallback reads custom themes only when `jq`
+is installed.
 
 ## Widgets
 
-### Time
-
-The time widget is enabled by default.
-
-```tmux
-set -g @flavors-tmux_show_time 1
-set -g @flavors-tmux_time_format "24H"
-```
-
-Available formats:
-
-- `24H` — `18:30`
-- `12H` — `06:30 PM`
-- `hide` — hide only the time text
-
-Disable the whole time widget:
-
-```tmux
-set -g @flavors-tmux_show_time 0
-```
-
 ### Git
 
-The Git widget is enabled by default and appears inside Git repositories.
-
-```tmux
-set -g @flavors-tmux_show_git 1
-```
-
-Disable it:
-
-```tmux
-set -g @flavors-tmux_show_git 0
-```
-
-Indicators shown:
-
-- Branch name (truncated to 25 chars)
-- Changed file count ``
-- Insertion count ``
-- Deletion count ``
-- Untracked file count ``
-- Stash count ``
-- Merge conflict count `󰅘`
-- Ahead/behind upstream counts `↑` / `↓`
-- Sync status icon: synced ``, changed `󱓎`, need-push `󰛃`, need-pull `󰛀`
+Shown inside Git repositories: the branch (truncated to 25 characters) and
+counts for changed ``, inserted ``, deleted ``,
+untracked ``, stashed `` and conflicted `󰅘` files, plus
+ahead `↑` / behind `↓` counts. The chip is green when clean, yellow with local
+changes, stashes or unpushed commits, and red on conflicts or when behind.
+Hidden outside repositories and on a detached HEAD.
 
 ### Forge (GitHub / GitLab / Codeberg)
 
-The forge widget is enabled by default when the current repository uses GitHub,
-GitLab, or Codeberg and the required CLI/token is available.
+Shows open pull requests, review requests, issues and bugs for the current
+repository when `gh`, `glab` or a Codeberg token is available, plus the CI
+status of the latest run on the current branch (`gh run list` on GitHub,
+`glab` pipelines on GitLab): a running or failed icon appears and turns the
+chip yellow or red; passing CI shows nothing. Results are cached for
+`forge_cache_ttl` seconds.
 
-```tmux
-set -g @flavors-tmux_show_wbg 1
-```
-
-Disable it:
-
-```tmux
-set -g @flavors-tmux_show_wbg 0
-```
-
-#### Codeberg
-
-For Codeberg support, set a personal access token via environment variable:
+For Codeberg, export a token
+([create one here](https://codeberg.org/user/settings/applications)):
 
 ```sh
-export FLAVORS_TMUX_CODEBERG_TOKEN="your-token-here"
+export FLAVORS_TMUX_CODEBERG_TOKEN="your-token-here"   # CODEBERG_TOKEN also works
 ```
 
-The plugin also checks `CODEBERG_TOKEN` as a fallback. Tmux option storage (`@flavors-tmux_codeberg_token`) is intentionally **not supported** — tmux global options are world-readable by any process with access to the tmux socket.
+> **Security note:** a tmux option for the token is intentionally **not
+> supported**: tmux global options are readable by any process with access to
+> the tmux socket.
 
-Generate a token at: <https://codeberg.org/user/settings/applications>
+### CPU and memory
 
-### CPU and Memory
-
-The CPU and memory widget is disabled by default. It shows live CPU and memory usage percentages with color-coded thresholds.
-
-```tmux
-set -g @flavors-tmux_show_cpu_memory 1
-```
-
-Color thresholds:
-
-- **Green** (`success`) — below 50%
-- **Yellow** (`warning`) — 50% to 79%
-- **Red** (`danger`) — 80% and above
-
-Works on Linux (`/proc/stat`, `/proc/meminfo`) and macOS (`top`, `vm_stat`).
+CPU and memory percentages in one capsule whose chip is green below 50 %,
+yellow from 50 % to 79 % and red from 80 % (of the higher value). Works on
+Linux (`/proc`) and macOS (`top`, `vm_stat`).
 
 ### Battery
 
-The battery widget is disabled by default.
+Charge with a charging/discharging icon: red below `battery_low_threshold`,
+green at 100 %, yellow otherwise. On Linux, `ls /sys/class/power_supply` lists
+battery names. Hidden when there is no battery.
 
-```tmux
-set -g @flavors-tmux_show_battery_widget 1
-set -g @flavors-tmux_battery_name "BAT0"
-set -g @flavors-tmux_battery_low_threshold 20
-```
+### Kubernetes
 
-On Linux, run this to find your battery name:
+Current context and namespace via `kubectl`: red for production contexts,
+yellow for staging/development, cyan otherwise.
 
-```sh
-ls /sys/class/power_supply
-```
+### Current directory
 
-### Current Working Directory
+The pane's directory; inside a Git repository it shows `repo-name/current-dir`.
 
-Shows the current working directory. When inside a Git repository, displays `repo-name/current-dir`.
+### GPG/SSH agent
 
-```tmux
-set -g @flavors-tmux_show_cwd 1
-```
+The SSH agent with its loaded key count (green with keys, yellow without) and
+whether a GPG agent is running. Hidden when neither agent is found.
 
-### Kubernetes Context
+### Disk
 
-Shows the active Kubernetes context and namespace. Automatically color-codes by environment:
-
-- **Red** (`danger`) — production contexts
-- **Yellow** (`warning`) — staging/development contexts
-- **Cyan** (`info`) — all other contexts
-
-```tmux
-set -g @flavors-tmux_show_kubernetes 1
-```
-
-Requires `kubectl` to be installed and configured.
-
-### GPG/SSH Agent
-
-Shows whether the SSH and/or GPG agent is running, disabled by default.
-
-```tmux
-set -g @flavors-tmux_show_gpg_ssh_agent 1
-```
-
-- `<count>` — SSH agent running, with loaded key count (green if keys are loaded, yellow if none)
-- `` — GPG agent running
-
-Only rendered when at least one of the two agents is detected; hidden entirely otherwise. Requires `ssh-add` and/or `gpg-connect-agent` to be installed.
-
-### Appearance
-
-The session name renders as bold foreground text with a `primary`-colored
-icon on the bar background — no fill, so it never collides with the
-active-window pill. The active window renders on a filled `primary_bright`
-pill, and inactive windows sit on `surface` blocks that match the right-side
-segments, keeping the whole status line visually consistent. When the prefix
-key is pressed, a `warning`-colored banner shows the actual prefix key
-(e.g. `󰠠 C-b`). Widgets on the right side render as distinct segments on the
-status-bar surface, separated by a configurable glyph (default: single-space
-gap):
-
-```tmux
-set -g @flavors-tmux_separator_style "pipe"
-```
-
-Options: `space` (blank gap, default), `pipe` (`│`), `chevron` (`〉`), `arrow` (`▸`), `slash` (`/`), `line` (`━`), `block` (`▏`), `none`.
-
-### Status refresh interval
-
-How often tmux re-runs the statusline `#()` commands. Higher values mean fewer
-widget subprocess spawns (and fewer forge cache expiries); lower values make
-git/branch changes appear faster.
-
-```tmux
-set -g @flavors-tmux_status_interval 30
-```
-
-- `@flavors-tmux_status_interval` — seconds between status refreshes (default: `15`, tmux's default; valid range 1–3600)
+On by default (`show_disk`). Shows a red chip with the free percentage of the
+filesystem holding the pane's directory, only when free space drops below
+`disk_threshold` percent. Checked at most every 5 minutes per path.
 
 ### Auto-update
 
-Check for plugin updates automatically. Disabled by default.
+With `auto_update` set to `1` the plugin checks for updates every
+`auto_update_interval` hours and notifies you; with `auto_update_pull` it pulls
+them.
 
-```tmux
-set -g @flavors-tmux_auto_update 1
-set -g @flavors-tmux_auto_update_interval 24
+> **Security note:** auto-pull only proceeds after verifying that the remote URL
+> is the `Jacob-Valor/flavors-tmux` repository, so a swapped remote can't
+> inject code.
+
+## Appearance
+
+- **Session chip:** a `primary` capsule with an icon for the detected OS
+  (macOS, generic Linux, Ubuntu, Debian, Kali, Arch, Fedora, NixOS, FreeBSD
+  or WSL) and the session name. Set `@flavors-tmux_session_icon` to use your
+  own icon instead.
+- **Remote host:** when tmux runs over SSH, `@host` follows the session name
+  in the `info` colour.
+- **Prefix:** while the prefix key is pressed the chip turns `warning` and the
+  OS icon is swapped for a keyboard icon.
+- **Active window:** a `primary_bright` capsule with the window number and
+  name.
+- **Inactive windows:** plain number and name on the bar, padded to the same
+  width as the active capsule so nothing shifts when you switch windows. The
+  number turns `warning` on activity; on a bell the number and name turn
+  `danger` with a bell icon. Zoomed windows show a zoom marker and windows
+  running `ssh` an SSH marker.
+- **Widgets:** each widget is a capsule: an icon chip coloured by state
+  (`success`, `warning`, `danger`, …) and a label on `surface`. Neutral widgets
+  (time, current directory, a forge with nothing to act on) use a quiet
+  `surface` chip with a `muted` icon.
+- **Mode chips:** icon-only capsules at the start of the right side for
+  synchronized panes (`danger`) and copy mode (`warning`).
+- **Compact layout:** below `compact_width` columns inactive windows show only
+  their number, Git hides the branch name, CPU/memory shows one percentage and
+  the forge and current-directory widgets are hidden.
+- **Calm style:** `style calm` renders the same information without capsules:
+  coloured icons and text directly on the bar, separated by `·`.
+
+## Troubleshooting
+
+- **Boxes or question marks instead of icons:** your terminal font isn't a
+  Nerd Font. Install one and select it in the terminal.
+- **Colours look wrong or washed out:** enable true colour:
+  `set -as terminal-features ',*:RGB'`.
+- **Status bar is blank or unstyled:** tmux is running the plugin with Bash
+  older than 4 (the macOS default). Install Bash 4+ (`brew install bash`) and
+  make sure it comes first in tmux's `PATH`.
+- **Cache:** widget and forge caches live in `$XDG_CACHE_HOME/flavors-tmux`,
+  or `~/.cache/flavors-tmux` when `XDG_CACHE_HOME` is unset. Deleting the
+  directory is safe.
+
+## Contributing
+
+To add a built-in theme:
+
+1. Add `src/themes/<name>.rs` and register it in `src/themes/registry.rs`.
+2. Run `cargo run --bin codegen -- .` to regenerate the Bash palette in
+   `scripts/themes.sh`, the theme list in `flavors.tmux` and
+   `screenshots/themes.svg` (`--check` verifies they are up to date).
+3. Every text colour must meet WCAG AA against the background it's drawn on
+   (4.5:1, or 3:1 for bold text).
+
+Before opening a pull request:
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+bash scripts/test-parity.sh             # Rust and Bash output must match (needs tmux, git, bash >= 4)
+bash scripts/check-statusline-pills.sh
 ```
 
-Options:
-
-- `@flavors-tmux_auto_update` — `1` to enable checking, `0` to disable (default)
-- `@flavors-tmux_auto_update_interval` — hours between checks (default: `24`)
-- `@flavors-tmux_auto_update_pull` — `1` to auto-pull updates silently (default: `0`, only notifies)
-- `@flavors-tmux_auto_update_branch` — branch to track (default: `main`)
-
-> **Security note:** Auto-pull only proceeds after verifying the remote URL
-> matches the expected `Jacob-Valor/flavors-tmux` repository, preventing
-> compromised or swapped remotes from injecting malicious code.
-
-## Screenshots
-
-### Gruvbox Hard
-
-![Gruvbox Hard screenshot](screenshots/hard.png)
-
-### Gruvbox Light
-
-![Gruvbox Light screenshot](screenshots/light.png)
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## Inspiration
 
 - [Gruvbox](https://github.com/morhetz/gruvbox)
 - [Tokyo Night Tmux](https://github.com/janoamaral/tokyo-night-tmux)
+
+## License
+
+[MIT](LICENSE)
