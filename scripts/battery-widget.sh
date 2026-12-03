@@ -6,19 +6,18 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.."
     echo "Error: Failed to source themes.sh" >&2
     exit 1
 }
+. "${ROOT_DIR}/scripts/render.sh"
+parse_render_args "$@"
+set -- "${POSITIONAL[@]}"
 
-SHOW_BATTERY_WIDGET=$(tmux show-option -gv @flavors-tmux_show_battery_widget 2>/dev/null)
-if [[ "${SHOW_BATTERY_WIDGET}" != 1 ]]; then
-    exit 0
-fi
-
+# Usage: battery-widget.sh [battery_name] [low_threshold] [--style capsule|calm] [--compact 0|1]
+# Gated by @flavors-tmux_show_battery_widget in flavors.tmux, which also
+# passes the validated options so no tmux round-trips happen per refresh.
 OS_NAME="$(uname -s)"
-BATTERY_NAME=$(tmux show-option -gv @flavors-tmux_battery_name 2>/dev/null || true)
-BATTERY_LOW=$(tmux show-option -gv @flavors-tmux_battery_low_threshold 2>/dev/null || true)
-DEFAULT_BATTERY_LOW=20
-BATTERY_LOW="${BATTERY_LOW:-$DEFAULT_BATTERY_LOW}"
+BATTERY_NAME="${1:-}"
+BATTERY_LOW="${2:-20}"
 if [[ ! "$BATTERY_LOW" =~ ^[0-9]+$ ]]; then
-    BATTERY_LOW=$DEFAULT_BATTERY_LOW
+    BATTERY_LOW=20
 fi
 
 DISCHARGING_ICONS=("󰁺" "󰁻" "󰁼" "󰁽" "󰁾" "󰁿" "󰂀" "󰂁" "󰂂" "󰁹")
@@ -115,11 +114,11 @@ case "$BATTERY_STATUS" in
 esac
 
 if [[ "$BATTERY_PERCENTAGE" -lt "$BATTERY_LOW" ]]; then
-    color="#[fg=${THEME[danger]},bold]"
+    color="${THEME[danger]}"
 elif [[ "$BATTERY_PERCENTAGE" -ge 100 ]]; then
-    color="#[fg=${THEME[success]}]"
+    color="${THEME[success]}"
 else
-    color="#[fg=${THEME[warning]}]"
+    color="${THEME[warning]}"
 fi
 
-echo -n "${color}▒ ${ICON} ${BATTERY_PERCENTAGE}% "
+printf '%s%s\n' "$(render_module "$STYLE" "$color" "$CHIP_FG" "$ICON" "$(run_plain "${THEME[foreground]}" "${BATTERY_PERCENTAGE}%")")" "$(render_gap "$STYLE")"

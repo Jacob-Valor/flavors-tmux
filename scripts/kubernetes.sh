@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Usage: kubernetes.sh [--style capsule|calm] [--compact 0|1]
 set -euo pipefail
 
 SHOW_WIDGET=$(tmux show-option -gv @flavors-tmux_show_kubernetes 2>/dev/null || echo 0)
@@ -8,8 +9,8 @@ fi
 
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$CURRENT_DIR/themes.sh"
-
-RESET="#[fg=${THEME[foreground]},bg=${THEME[background]},nobold,noitalics,nounderscore,nodim]"
+source "$CURRENT_DIR/render.sh"
+parse_render_args "$@"
 
 if ! command -v kubectl &>/dev/null; then
   exit 0
@@ -36,4 +37,4 @@ elif [[ "$CONTEXT_LOWER" == *"stage"* ]] || [[ "$CONTEXT_LOWER" == *"staging"* ]
   COLOR="${THEME[warning]}"
 fi
 
-echo "${RESET}#[fg=${COLOR},bg=${THEME[surface]},bold]󱃾 ${CONTEXT}/${NAMESPACE}"
+printf '%s%s\n' "$(render_module "$STYLE" "$COLOR" "$CHIP_FG" "󱃾" "$(run_plain "${THEME[foreground]}" "${CONTEXT}/${NAMESPACE}")")" "$(render_gap "$STYLE")"

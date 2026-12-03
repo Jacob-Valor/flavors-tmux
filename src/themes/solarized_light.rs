@@ -2,7 +2,7 @@ use crate::core::{Color, Theme};
 
 pub const THEME: Theme = Theme {
     background: Color::hex(0xfdf6e3),
-    foreground: Color::hex(0x60757c),
+    foreground: Color::hex(0x4a5f66),
     surface: Color::hex(0xeee8d5),
     surface_alt: Color::hex(0xfdf6e3),
     primary: Color::hex(0x268bd2),
@@ -18,7 +18,7 @@ pub const THEME: Theme = Theme {
     info_bright: Color::hex(0x268bd2),
     accent: Color::hex(0x6c71c4),
     accent_bright: Color::hex(0xd33682),
-    emphasis: Color::hex(0x586e75),
+    emphasis: Color::hex(0x3e535a),
     muted: Color::hex(0x5A6868),
     forge_github: Color::hex(0x657b83),
     forge_gitlab: Color::hex(0xB83E00),

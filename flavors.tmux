@@ -1,26 +1,55 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Associative arrays (themes.sh, option parsing) need bash >= 4; macOS ships
+# 3.2 as /bin/bash. Fail visibly instead of leaving an unstyled bar.
+if ((BASH_VERSINFO[0] < 4)); then
+    tmux display-message "flavors-tmux: bash >= 4 required (found ${BASH_VERSION}); e.g. brew install bash"
+    exit 0
+fi
+
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_PATH="$CURRENT_DIR/scripts"
 BINARY_PATH="$CURRENT_DIR/target/release/flavors_tmux"
 
 # ---------------------------------------------------------------------------
-# Auto-build Rust binary if missing and Cargo is available.
-# Runs in background so tmux startup is not blocked — Bash fallback
-# handles widgets until the binary is ready on next reload.
+# Rust binary: use it only when it exists and is newer than every source
+# input — a stale binary can reject new CLI flags and blank the status line.
+# Otherwise (re)build it in the background and use the Bash fallback; the
+# build re-runs this script on success so the binary takes over by itself.
 # ---------------------------------------------------------------------------
 
-if [[ ! -x "$BINARY_PATH" ]]; then
-    if command -v cargo &>/dev/null; then
-        (cd "$CURRENT_DIR" && cargo build --release &>/dev/null &)
-    fi
+use_binary=false
+if [[ -x "$BINARY_PATH" && -z "$(find "$CURRENT_DIR/src" "$CURRENT_DIR/Cargo.toml" "$CURRENT_DIR/Cargo.lock" -newer "$BINARY_PATH" -print -quit 2>/dev/null)" ]]; then
+    use_binary=true
+elif command -v cargo &>/dev/null; then
+    printf -v _rerun '%q' "$CURRENT_DIR/flavors.tmux"
+    (cd "$CURRENT_DIR" && cargo build --release &>/dev/null && tmux run-shell -b "$_rerun" &)
 fi
+
+# Shell-quoted paths for #() commands (plugin dir may contain spaces).
+printf -v BIN_Q '%q' "$BINARY_PATH"
+printf -v SCRIPTS_Q '%q' "$SCRIPTS_PATH"
+
+# ---------------------------------------------------------------------------
+# Configuration option reads (single tmux roundtrip)
+# ---------------------------------------------------------------------------
+
+declare -A _opt
+while IFS=' ' read -r _key _val; do
+    [[ "$_key" == @flavors-tmux_* ]] && _opt["${_key#@flavors-tmux_}"]="$_val"
+done < <(tmux show-options -g 2>/dev/null || true)
+
+# Preset for themes.sh so it doesn't query tmux again.
+SELECTED_THEME="${_opt[theme]:-monokai_nebula}"
+TRANSPARENT_THEME="${_opt[transparent]:-0}"
 
 source "$SCRIPTS_PATH/themes.sh" || {
     echo "Error: Failed to source themes.sh" >&2
     exit 1
 }
+# Capsule/calm module helpers (CAP_L/CAP_R, render_quiet, ...).
+source "$SCRIPTS_PATH/render.sh"
 
 # Validate theme name
 # BEGIN_CODEGEN_VALID_THEMES
@@ -38,30 +67,29 @@ if [[ $theme_valid == false && ( -z "$CUSTOM_THEME_PATH" || ! -f "$CUSTOM_THEME_
     echo "flavors-tmux: unknown theme '${SELECTED_THEME}', using 'monokai_nebula'. Available: ${VALID_THEMES[*]}" >&2
     SELECTED_THEME="monokai_nebula"
 fi
-
-# ---------------------------------------------------------------------------
-# Configuration option reads (single tmux roundtrip)
-# ---------------------------------------------------------------------------
-
-declare -A _opt
-while IFS=' ' read -r _key _val; do
-    _opt["${_key#@flavors-tmux_}"]="$_val"
-done < <(tmux show-options -g 2>/dev/null | grep '^@flavors-tmux_' || true)
-
 window_id_style="${_opt[window_id_style]:-hsquare}"
-zoom_id_style="${_opt[zoom_id_style]:-dsquare}"
-terminal_icon="${_opt[terminal_icon]:-}"
-active_terminal_icon="${_opt[active_terminal_icon]:-}"
+# Free-text values: `show-options -g` quotes values with spaces/#/quotes, so
+# read these individually and unquoted.
+terminal_icon="$(tmux show -gqv @flavors-tmux_terminal_icon 2>/dev/null || true)"
+active_terminal_icon="$(tmux show -gqv @flavors-tmux_active_terminal_icon 2>/dev/null || true)"
+session_icon="$(tmux show -gqv @flavors-tmux_session_icon 2>/dev/null || true)"
+terminal_icon="${terminal_icon:-}"
+active_terminal_icon="${active_terminal_icon:-}"
 # Escape # to ## in user-supplied icon values to prevent tmux format injection
 # (CWE-94 — #(command) or #[style] embedded in icon strings).
 # Also handles #{variable} injection since ##{ renders as literal #{ in tmux.
 terminal_icon="${terminal_icon//#/##}"
 active_terminal_icon="${active_terminal_icon//#/##}"
+session_icon="${session_icon//#/##}"
 
-time_format="${_opt[time_format]:-}"
+style="${_opt[style]:-capsule}"
+compact_width="${_opt[compact_width]:-110}"
+time_format="${_opt[time_format]:-24H}"
 show_time="${_opt[show_time]:-1}"
 show_git="${_opt[show_git]:-1}"
 show_wbg="${_opt[show_wbg]:-1}"
+show_disk="${_opt[show_disk]:-1}"
+disk_threshold="${_opt[disk_threshold]:-10}"
 
 battery_name="${_opt[battery_name]:-}"
 battery_low="${_opt[battery_low_threshold]:-20}"
@@ -75,8 +103,6 @@ auto_update="${_opt[auto_update]:-0}"
 status_interval="${_opt[status_interval]:-15}"
 status_left_length="${_opt[status_left_length]:-80}"
 status_right_length="${_opt[status_right_length]:-150}"
-separator_style="${_opt[separator_style]:-space}"
-window_status_style="${_opt[window_status_style]:-pill}"
 show_session_in_window="${_opt[show_session_in_window]:-0}"
 
 # Validate numeric fields and identifiers to prevent injection in #(...) shell commands
@@ -86,33 +112,30 @@ show_session_in_window="${_opt[show_session_in_window]:-0}"
 [[ "$status_interval" -ge 1 && "$status_interval" -le 3600 ]] || status_interval=15
 [[ "$status_left_length" =~ ^[0-9]+$ ]] || status_left_length=80
 [[ "$status_right_length" =~ ^[0-9]+$ ]] || status_right_length=150
-[[ "$separator_style" =~ ^(space|pipe|chevron|arrow|slash|line|block|none)$ ]] || separator_style=space
-[[ "$window_status_style" =~ ^(pill|border)$ ]] || window_status_style=pill
+[[ "$style" =~ ^(capsule|calm)$ ]] || style=capsule
+[[ "$compact_width" =~ ^[0-9]+$ ]] || compact_width=110
+[[ "$show_disk" =~ ^[01]$ ]] || show_disk=1
+[[ "$disk_threshold" =~ ^[0-9]+$ && "$disk_threshold" -le 100 ]] || disk_threshold=10
 [[ "$show_session_in_window" =~ ^[01]$ ]] || show_session_in_window=0
 [[ "$battery_name" =~ ^[A-Za-z0-9_-]+$ ]] || battery_name=""
+[[ "$time_format" =~ ^(12H|24H|hide)$ ]] || time_format=24H
 
 transparent_arg=""
 [[ "$TRANSPARENT_THEME" == "1" ]] && transparent_arg="--transparent"
+
+# Bar colour behind capsules (themes.sh sets `default` when transparent).
+BAR="${THEME[background]}"
+SURF="${THEME[surface]}"
+FG="${THEME[foreground]}"
+
+# Width-dependent compact flag, evaluated by tmux on every redraw.
+COMPACT="#{e|<:#{client_width},$compact_width}"
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# Emit a tmux #() shell command only if the named show_* flag is "1".
-# Always returns 0 — the caller wraps this in `$(...)` command substitution
-# and `set -e` would abort the whole script if this returned non-zero when a
-# widget flag is off (previously the Bash fallback status-right was never
-# set whenever any optional widget was disabled).
-# Usage: if_enabled show_git "#($BINARY_PATH git-status ...)"
-if_enabled() {
-    local flag_var="$1"
-    local cmd="$2"
-    if [[ "${!flag_var}" == "1" ]]; then
-        echo "$cmd"
-    fi
-    return 0
-}
-
+# Window number glyphs, no trailing space.
 custom_number_format() {
     local id="$1"
     local style="$2"
@@ -126,241 +149,256 @@ custom_number_format() {
 
     case "$style" in
         hide) echo "" ;;
-        arabic) echo "#{s|0|0 |;s|1|1 |;s|2|2 |;s|3|3 |;s|4|4 |;s|5|5 |;s|6|6 |;s|7|7 |;s|8|8 |;s|9|9 |:$source}" ;;
-        fsquare) echo "#{s|0|󰎡 |;s|1|󰎤 |;s|2|󰎧 |;s|3|󰎪 |;s|4|󰎭 |;s|5|󰎱 |;s|6|󰎳 |;s|7|󰎶 |;s|8|󰎹 |;s|9|󰎼 |:$source}" ;;
-        dsquare) echo "#{s|0|󰎢 |;s|1|󰎥 |;s|2|󰎨 |;s|3|󰎫 |;s|4|󰎲 |;s|5|󰎯 |;s|6|󰎴 |;s|7|󰎷 |;s|8|󰎺 |;s|9|󰎽 |:$source}" ;;
-        super) echo "#{s|0|⁰ |;s|1|¹ |;s|2|² |;s|3|³ |;s|4|⁴ |;s|5|⁵ |;s|6|⁶ |;s|7|⁷ |;s|8|⁸ |;s|9|⁹ |:$source}" ;;
-        sub) echo "#{s|0|₀ |;s|1|₁ |;s|2|₂ |;s|3|₃ |;s|4|₄ |;s|5|₅ |;s|6|₆ |;s|7|₇ |;s|8|₈ |;s|9|₉ |:$source}" ;;
-        earabic) echo "#{s|0|٠ |;s|1|١ |;s|2|٢ |;s|3|٣ |;s|4|٤ |;s|5|٥ |;s|6|٦ |;s|7|٧ |;s|8|٨ |;s|9|٩ |:$source}" ;;
-        *) echo "#{s|0|󰎣 |;s|1|󰎦 |;s|2|󰎩 |;s|3|󰎬 |;s|4|󰎮 |;s|5|󰎰 |;s|6|󰎵 |;s|7|󰎸 |;s|8|󰎻 |;s|9|󰎾 |:$source}" ;;
+        arabic) echo "$source" ;;
+        fsquare) echo "#{s|0|󰎡|;s|1|󰎤|;s|2|󰎧|;s|3|󰎪|;s|4|󰎭|;s|5|󰎱|;s|6|󰎳|;s|7|󰎶|;s|8|󰎹|;s|9|󰎼|:$source}" ;;
+        dsquare) echo "#{s|0|󰎢|;s|1|󰎥|;s|2|󰎨|;s|3|󰎫|;s|4|󰎲|;s|5|󰎯|;s|6|󰎴|;s|7|󰎷|;s|8|󰎺|;s|9|󰎽|:$source}" ;;
+        super) echo "#{s|0|⁰|;s|1|¹|;s|2|²|;s|3|³|;s|4|⁴|;s|5|⁵|;s|6|⁶|;s|7|⁷|;s|8|⁸|;s|9|⁹|:$source}" ;;
+        sub) echo "#{s|0|₀|;s|1|₁|;s|2|₂|;s|3|₃|;s|4|₄|;s|5|₅|;s|6|₆|;s|7|₇|;s|8|₈|;s|9|₉|:$source}" ;;
+        earabic) echo "#{s|0|٠|;s|1|١|;s|2|٢|;s|3|٣|;s|4|٤|;s|5|٥|;s|6|٦|;s|7|٧|;s|8|٨|;s|9|٩|:$source}" ;;
+        *) echo "#{s|0|󰎣|;s|1|󰎦|;s|2|󰎩|;s|3|󰎬|;s|4|󰎮|;s|5|󰎰|;s|6|󰎵|;s|7|󰎸|;s|8|󰎻|;s|9|󰎾|:$source}" ;;
     esac
 }
 
+# Text placed inside a #{?...} branch: tmux expands branches again, so `#`
+# must be doubled (a hex colour like #F0... would otherwise expand #F),
+# except in `#[` style openers, which tmux copies verbatim.
+cond_esc() {
+    local s="${1//#/##}"
+    printf '%s' "${s//##[/#[}"
+}
+
+# Session OS icon, detected once at load.
+detect_os_icon() {
+    local id=""
+    case "$(uname -s 2>/dev/null)" in
+        Darwin) echo "" ;;
+        FreeBSD) echo "" ;;
+        Linux)
+            if grep -qi microsoft /proc/version 2>/dev/null; then
+                echo ""
+                return
+            fi
+            [[ -r /etc/os-release ]] && id="$(. /etc/os-release && echo "${ID:-}")"
+            case "$id" in
+                ubuntu) echo "" ;;
+                debian) echo "" ;;
+                kali) echo "" ;;
+                arch) echo "" ;;
+                fedora) echo "" ;;
+                nixos) echo "" ;;
+                *) echo "" ;;
+            esac
+            ;;
+        *) echo "" ;;
+    esac
+}
+
+# Datetime module; must match `flavors_tmux datetime` output (Rust
+# src/widgets/datetime.rs): module + gap (capsule) or module only (calm).
+# Empty when hidden. Depends only on THEME, style, show_time, time_format.
 datetime_format() {
-    if [[ "$show_time" == "0" ]]; then
-        echo ""
-        return
-    fi
-
-    case "${time_format:-24H}" in
-        12H) echo "▒ 󰥔 %I:%M %p " ;;
-        hide) echo "▒ 󰥔 " ;;
-        *) echo "▒ 󰥔 %H:%M " ;;
+    [[ "$show_time" == "1" ]] || return 0
+    local fmt
+    case "$time_format" in
+        12H) fmt="%I:%M %p" ;;
+        hide) return 0 ;;
+        *) fmt="%H:%M" ;;
     esac
+    render_quiet "$style" "󰥔" "$(run_bold "${THEME[emphasis]}" "$fmt")"
+    render_gap "$style"
 }
 
-FLAVORS_OS="$(uname -s)"
+# Every option is queued and applied by a single tmux client at the end:
+# one process instead of one per option (~2-3 ms each).
+TMUX_CMDS=()
+tset() {
+    TMUX_CMDS+=(set-option -g "$1" "$2" ";")
+}
 
-# ---------------------------------------------------------------------------
-# Widget command builders: identical in both binary and bash branches
-# ---------------------------------------------------------------------------
-
-custom_number_cmd() { custom_number_format "$1" "$2"; }
-datetime_cmd() { datetime_format; }
-
-# ---------------------------------------------------------------------------
-# Widget command builders: binary path overrides
-# ---------------------------------------------------------------------------
-
-if [[ -x "$BINARY_PATH" ]]; then
-    battery_cmd() {
-        [[ "$show_battery_widget" == "1" ]] || return
-        local escaped_name
-        printf -v escaped_name '%q' "${battery_name:-BAT0}"
-        local name_arg=""
-        [[ -n "$battery_name" ]] && name_arg="--name ${escaped_name}"
-        if [[ -x "$SCRIPTS_PATH/battery-fast.sh" && "$FLAVORS_OS" == "Linux" ]]; then
-            echo "#($SCRIPTS_PATH/battery-fast.sh ${escaped_name} ${battery_low:-20} '${THEME[danger]}' '${THEME[success]}' '${THEME[warning]}')"
-        else
-            echo "#($BINARY_PATH battery --theme $SELECTED_THEME $transparent_arg ${name_arg} --low-threshold ${battery_low:-20})"
-        fi
-    }
-    git_status_cmd() {
-        if_enabled show_git "#($BINARY_PATH git-status --theme $SELECTED_THEME $transparent_arg #{q:pane_current_path})"
-    }
-    wb_git_status_cmd() {
-        if_enabled show_wbg "#($BINARY_PATH wb-git-status --theme $SELECTED_THEME $transparent_arg --cache-ttl ${forge_cache_ttl:-300} #{q:pane_current_path})"
-    }
-    cpu_memory_cmd() {
-        if_enabled show_cpu_memory "#($BINARY_PATH cpu-memory --theme $SELECTED_THEME $transparent_arg)"
-    }
-    kubernetes_cmd() {
-        if_enabled show_kubernetes "#($BINARY_PATH kubernetes --theme $SELECTED_THEME $transparent_arg)"
-    }
-    cwd_cmd() {
-        if_enabled show_cwd "#($BINARY_PATH cwd --theme $SELECTED_THEME $transparent_arg #{q:pane_current_path})"
-    }
-    gpg_ssh_agent_cmd() {
-        if_enabled show_gpg_ssh_agent "#($BINARY_PATH gpg-ssh-agent --theme $SELECTED_THEME $transparent_arg)"
-    }
-else
-    battery_cmd() {
-        echo "#($SCRIPTS_PATH/battery-widget.sh)"
-    }
-    git_status_cmd() {
-        if_enabled show_git "#($SCRIPTS_PATH/git-status.sh #{q:pane_current_path})"
-    }
-    wb_git_status_cmd() {
-        if_enabled show_wbg "#($SCRIPTS_PATH/wb-git-status.sh #{q:pane_current_path})"
-    }
-    cpu_memory_cmd() {
-        if_enabled show_cpu_memory "#($SCRIPTS_PATH/cpu-memory.sh)"
-    }
-    kubernetes_cmd() {
-        if_enabled show_kubernetes "#($SCRIPTS_PATH/kubernetes.sh)"
-    }
-    cwd_cmd() {
-        if_enabled show_cwd "#($SCRIPTS_PATH/cwd.sh #{q:pane_current_path})"
-    }
-    gpg_ssh_agent_cmd() {
-        if_enabled show_gpg_ssh_agent "#($SCRIPTS_PATH/gpg-ssh-agent.sh)"
-    }
-fi
-
-tmux set -g status-left-length "$status_left_length"
-tmux set -g status-right-length "$status_right_length"
+tset status-left-length "$status_left_length"
+tset status-right-length "$status_right_length"
 # Refresh cadence: how often tmux re-runs the statusline #() commands.
 # Higher = fewer subprocess spawns (and fewer forge cache expiries), lower =
 # more responsive git/branch changes. Default 15s matches tmux's default.
-tmux set -g status-interval "$status_interval"
+tset status-interval "$status_interval"
 
-tmux set -g mode-style "fg=${THEME[background]},bg=${THEME[foreground]},reverse"
+tset mode-style "fg=${CHIP_FG},bg=${THEME[foreground]},reverse"
 
-tmux set -g message-style "bg=${THEME[primary_bright]},fg=${THEME[on_primary_bright]},bold"
-tmux set -g message-command-style "fg=${THEME[emphasis]},bg=${THEME[surface_alt]},bold"
+tset message-style "bg=${THEME[primary_bright]},fg=${THEME[on_primary_bright]},bold"
+tset message-command-style "fg=${THEME[emphasis]},bg=${THEME[surface_alt]},bold"
 
-tmux set -g pane-border-style "fg=${THEME[surface]}"
-tmux set -g pane-active-border-style "fg=${THEME[emphasis]},bold"
-tmux set -g pane-border-status off
+tset pane-border-style "fg=${THEME[muted]}"
+tset pane-active-border-style "fg=${THEME[emphasis]},bold"
+tset pane-border-status off
 
-tmux set -g status-style "fg=${THEME[foreground]},bg=${THEME[background]}"
+tset status-style "fg=${FG},bg=${BAR}"
 
-tmux set -g status-left "\
-$RESET\
-#[fg=${THEME[on_primary]},bg=${THEME[primary]},bold] \
-#{?client_prefix,󰠠 ,󰤂 }\
-#[bold,nodim]#S "
+# --- Session ----------------------------------------------------------------
 
-# Force an immediate status-line repaint when the prefix key is pressed so
-# the icon swap (󰠠 while prefix active) actually appears. tmux sets
-# client_prefix only while the key is held; with a normal tap and a 15s
-# status-interval the redraw is easily missed. send-prefix re-enters the
-# prefix table, so existing prefix bindings keep working.
-_prefix_key="$(tmux show-option -gv prefix 2>/dev/null || echo C-b)"
-if [[ -n "$_prefix_key" && "$_prefix_key" != "None" ]]; then
-    tmux bind -n "$_prefix_key" send-prefix \; refresh-client -S
+[[ -z "$session_icon" || "$session_icon" == "auto" ]] && session_icon="$(detect_os_icon)"
+session_icon_fmt="#{?client_prefix,󰠠,$(cond_esc "$session_icon")}"
+session_chip_bg="#{?client_prefix,$(cond_esc "${THEME[warning]}"),$(cond_esc "${THEME[primary]}")}"
+session_chip_fg="#{?client_prefix,$(cond_esc "${CHIP_FG}"),$(cond_esc "${THEME[on_primary]}")}"
+
+host_label=""
+if [[ -n "${SSH_CONNECTION:-}" ]] || tmux show-environment -g SSH_CONNECTION &>/dev/null; then
+    host_label="$(hostname -s 2>/dev/null || true)"
+    host_label="${host_label//#/##}"
+fi
+host_run=""
+[[ -n "$host_label" ]] && host_run="#[fg=${THEME[info]},bold]@${host_label}"
+
+# --- Window markers ---------------------------------------------------------
+
+window_number="$(custom_number_format '#I' "$window_id_style")"
+active_number="$window_number"
+inactive_number="$window_number"
+if [[ "$window_id_style" == "hide" ]]; then
+    active_number="$active_terminal_icon"
+    inactive_number="$terminal_icon"
+fi
+window_name="#W"
+[[ "$show_session_in_window" == "1" ]] && window_name="#S:#W"
+
+zoom_marker="#{?window_zoomed_flag,$(cond_esc "#[fg=${THEME[warning]}]")#[bold] 󰊓,}"
+ssh_marker="#{?#{==:#{pane_current_command},ssh},$(cond_esc "#[fg=${THEME[info]}]")#[bold] 󰌘,}"
+markers="${zoom_marker}${ssh_marker}"
+
+bell_fg="$(cond_esc "#[fg=${THEME[danger]}]")#[bold]"
+activity_fg="$(cond_esc "#[fg=${THEME[warning]}]")#[bold]"
+plain_fg="$(cond_esc "#[fg=${FG}]")#[nobold]"
+number_style="#{?window_bell_flag,${bell_fg},#{?window_activity_flag,${activity_fg},${plain_fg}}}"
+name_style="#{?window_bell_flag,${bell_fg},${plain_fg}}"
+
+# Icon-only capsule for mode chips (inside a #{?} branch).
+mode_chip() {
+    cond_esc "#[fg=$1]#[bg=${BAR}]#[nobold]${CAP_L}#[fg=${CHIP_FG}]#[bg=$1]#[bold]$2 #[fg=$1]#[bg=${BAR}]#[nobold]${CAP_R}"
+}
+mode_chips="#{?pane_synchronized,$(mode_chip "${THEME[danger]}" "󰌹") ,}#{?pane_in_mode,$(mode_chip "${THEME[warning]}" "󰆏") ,}"
+
+if [[ "$style" == "calm" ]]; then
+    tset status-left "\
+#[fg=${session_chip_bg},bg=${BAR},bold]${session_icon_fmt} #S\
+${host_run:+ $host_run}\
+#[fg=${FG},bg=${BAR},nobold] "
+
+    tset window-status-current-format "\
+#[fg=${THEME[primary_bright]},bg=${SURF},nobold]▎\
+#[fg=${THEME[emphasis]},bold]${active_number} ${window_name}${markers} \
+#[fg=${FG},bg=${BAR},nobold]"
+
+    tset window-status-format "\
+#[fg=${FG},bg=${BAR},nobold] \
+${number_style}${inactive_number}\
+#{?${COMPACT},, ${name_style}${window_name}}${markers} \
+#[fg=${FG},bg=${BAR},nobold]"
+else
+    tset status-left "\
+#[fg=${session_chip_bg},bg=${BAR},nobold]${CAP_L}\
+#[fg=${session_chip_fg},bg=${session_chip_bg},bold]${session_icon_fmt} \
+#[fg=${FG},bg=${SURF},bold] #S${host_run:+ $host_run}\
+#[fg=${SURF},bg=${BAR},nobold]${CAP_R} "
+
+    tset window-status-current-format "\
+#[fg=${THEME[primary_bright]},bg=${BAR},nobold]${CAP_L}\
+#[fg=${THEME[on_primary_bright]},bg=${THEME[primary_bright]},bold]${active_number} \
+#[fg=${FG},bg=${SURF},nobold] #[fg=${THEME[emphasis]},bold]${window_name}${markers}\
+#[fg=${SURF},bg=${BAR},nobold]${CAP_R} "
+
+    # Same cell count as the active capsule, so switching windows shifts nothing.
+    tset window-status-format "\
+#[fg=${FG},bg=${BAR},nobold]\
+#{?window_bell_flag,$(cond_esc "#[fg=${THEME[danger]}]")#[bold], }\
+${number_style}${inactive_number}\
+#{?${COMPACT},,  ${name_style}${window_name}}${markers}\
+#[fg=${FG},bg=${BAR},nobold]  "
 fi
 
-window_number="$(custom_number_cmd '#I' "$window_id_style")"
-zoom_number="$(custom_number_cmd '#P' "$zoom_id_style")"
-window_status_border=""
-window_name_prefix=""
-[[ "$window_status_style" == "border" ]] && window_status_border="#[fg=${THEME[emphasis]}]▏#[fg=${THEME[on_primary_bright]},bg=${THEME[primary_bright]},bold,nodim]"
-[[ "$show_session_in_window" == "1" ]] && window_name_prefix="#S:"
+tset window-status-separator ""
+# The formats carry every colour; tmux's own window styles (3.x defaults:
+# current=underscore, activity/bell=reverse) would paint over the capsules.
+for _ws in window-status-style window-status-current-style window-status-last-style \
+    window-status-activity-style window-status-bell-style; do
+    tset "$_ws" default
+done
 
-tmux set -g window-status-current-format "\
-$RESET\
-#[fg=${THEME[on_primary_bright]},bg=${THEME[primary_bright]}] \
-#{?#{==:#{pane_current_command},ssh},󰣀 ,$active_terminal_icon }\
-#[fg=${THEME[on_primary_bright]},bg=${THEME[primary_bright]},bold,nodim]\
-$window_number\
-$window_status_border\
-$window_name_prefix#W\
-#[nobold]\
-#{?window_zoomed_flag,  $zoom_number,}\
-#{?window_last_flag, ,}"
+# --- Right side -------------------------------------------------------------
 
-tmux set -g window-status-format "\
-$RESET\
-#[fg=${THEME[foreground]},bg=${THEME[surface]}] \
-#{?#{==:#{pane_current_command},ssh},󰣀 ,$terminal_icon }\
-$window_number\
-#W\
-#[fg=${THEME[muted]}]\
-#{?window_zoomed_flag,  $zoom_number,}\
-#[fg=${THEME[warning]}]\
-#{?window_last_flag, ,}"
-
-# Build comma-separated list of active widget names
+# Comma-separated active widget names, in display order.
 ACTIVE_WIDGETS=""
 [[ "$show_cwd" == "1" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}cwd,"
 [[ "$show_git" == "1" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}git,"
 [[ "$show_wbg" == "1" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}wb-git,"
-[[ "$show_cpu_memory" == "1" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}cpu,"
-[[ "$show_battery_widget" == "1" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}battery,"
 [[ "$show_kubernetes" == "1" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}kubernetes,"
 [[ "$show_gpg_ssh_agent" == "1" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}gpg-ssh,"
-[[ "$show_time" == "1" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}datetime,"
+[[ "$show_disk" == "1" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}disk,"
+[[ "$show_cpu_memory" == "1" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}cpu,"
+[[ "$show_battery_widget" == "1" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}battery,"
+[[ "$show_time" == "1" && "$time_format" != "hide" ]] && ACTIVE_WIDGETS="${ACTIVE_WIDGETS}datetime,"
 ACTIVE_WIDGETS="${ACTIVE_WIDGETS%,}"
 
-if [[ -x "$BINARY_PATH" && -n "$ACTIVE_WIDGETS" ]]; then
+if [[ -z "$ACTIVE_WIDGETS" ]]; then
+    tset status-right "$mode_chips"
+elif [[ "$use_binary" == true ]]; then
     battery_name_opt=""
-    [[ -n "$battery_name" ]] && printf -v battery_name_opt -- '--name %q' "$battery_name"
-    status_right="#($BINARY_PATH status --theme $SELECTED_THEME $transparent_arg \
-  --pane-path '#{q:pane_current_path}' \
-  $ACTIVE_WIDGETS \
-  $battery_name_opt \
-  --low-threshold ${battery_low:-20} \
-  --format ${time_format:-24H} \
-  --cache-ttl ${forge_cache_ttl:-300} \
-  --separator ${separator_style:-space})"
-    tmux set -g status-right "$status_right"
+    [[ -n "$battery_name" ]] && battery_name_opt="--name $battery_name"
+    # #{q:} already shell-escapes the path; quoting it again would keep the
+    # backslashes literally.
+    tset status-right "${mode_chips}#($BIN_Q status --theme $SELECTED_THEME $transparent_arg \
+--style $style \
+--compact $COMPACT \
+--pane-path #{q:pane_current_path} \
+$ACTIVE_WIDGETS \
+$battery_name_opt \
+--low-threshold $battery_low \
+--format $time_format \
+--cache-ttl $forge_cache_ttl \
+--disk-threshold $disk_threshold)"
 else
-    # Fallback: assemble from individual bash widget scripts
-    git_status="$(git_status_cmd)"
-    wb_git_status="$(wb_git_status_cmd)"
-    date_and_time="$(datetime_cmd)"
-    battery_status="$(battery_cmd)"
-    cpu_memory_status="$(cpu_memory_cmd)"
-    kubernetes_status="$(kubernetes_cmd)"
-    cwd_status="$(cwd_cmd)"
-    gpg_ssh_agent_status="$(gpg_ssh_agent_cmd)"
+    # Fallback: assemble from the Bash widget scripts, mirroring the Rust
+    # `status` renderer (src/widgets/status.rs) byte for byte.
+    flags="--style $style --compact $COMPACT"
+    widget_cmds=()
+    [[ "$show_cwd" == "1" ]] && widget_cmds+=("$SCRIPTS_Q/cwd.sh $flags #{q:pane_current_path}")
+    [[ "$show_git" == "1" ]] && widget_cmds+=("$SCRIPTS_Q/git-status.sh $flags #{q:pane_current_path}")
+    [[ "$show_wbg" == "1" ]] && widget_cmds+=("$SCRIPTS_Q/wb-git-status.sh $flags #{q:pane_current_path} $forge_cache_ttl")
+    [[ "$show_kubernetes" == "1" ]] && widget_cmds+=("$SCRIPTS_Q/kubernetes.sh $flags")
+    [[ "$show_gpg_ssh_agent" == "1" ]] && widget_cmds+=("$SCRIPTS_Q/gpg-ssh-agent.sh $flags")
+    [[ "$show_disk" == "1" ]] && widget_cmds+=("$SCRIPTS_Q/disk.sh $flags #{q:pane_current_path} --threshold $disk_threshold")
+    [[ "$show_cpu_memory" == "1" ]] && widget_cmds+=("$SCRIPTS_Q/cpu-memory.sh $flags")
+    [[ "$show_battery_widget" == "1" ]] && widget_cmds+=("$SCRIPTS_Q/battery-widget.sh $flags ${battery_name:-''} $battery_low")
 
-    case "${separator_style:-space}" in
-        pipe) _sep="│" ;;
-        chevron) _sep="〉" ;;
-        arrow) _sep="▸" ;;
-        slash) _sep="/" ;;
-        line) _sep="━" ;;
-        block) _sep="▏" ;;
-        *) _sep="" ;;
-    esac
-    # "space"/"none"/default emit no glyph — the per-segment padding gap
-    # provides the inter-segment spacing, matching the Rust `status` renderer.
-    if [[ "${separator_style:-space}" == "pipe" || "${separator_style:-space}" == "chevron" || "${separator_style:-space}" == "arrow" || "${separator_style:-space}" == "slash" || "${separator_style:-space}" == "line" || "${separator_style:-space}" == "block" ]]; then
-        :
-    else
-        _sep=""
-    fi
-
-    right_status_parts=()
-    [[ -n "$cwd_status" ]] && right_status_parts+=("#[fg=${THEME[emphasis]},bg=${THEME[surface]}]$cwd_status")
-    [[ -n "$git_status" ]] && right_status_parts+=("#[fg=${THEME[success]},bg=${THEME[surface]}]$git_status")
-    [[ -n "$wb_git_status" ]] && right_status_parts+=("#[fg=${THEME[accent]},bg=${THEME[surface]}]$wb_git_status")
-    [[ -n "$cpu_memory_status" ]] && right_status_parts+=("#[fg=${THEME[accent_bright]},bg=${THEME[surface]}]$cpu_memory_status")
-    [[ -n "$battery_status" ]] && right_status_parts+=("#[fg=${THEME[danger]},bg=${THEME[surface]}]$battery_status")
-    [[ -n "$kubernetes_status" ]] && right_status_parts+=("#[fg=${THEME[info]},bg=${THEME[surface]}]$kubernetes_status")
-    [[ -n "$gpg_ssh_agent_status" ]] && right_status_parts+=("#[fg=${THEME[primary_bright]},bg=${THEME[surface]}]$gpg_ssh_agent_status")
-    [[ -n "$date_and_time" ]] && right_status_parts+=("#[fg=${THEME[warning]},bg=${THEME[surface]}]$date_and_time")
-
-    # Assemble segments matching the Rust `status` renderer: separator glyph
-    # between segments and one trailing space of padding inside each
-    # non-final segment so widgets read as distinct blocks.
     right_status=""
-    for ((i = 0; i < ${#right_status_parts[@]}; i++)); do
-        if [[ -n "$right_status" ]]; then
-            right_status="${right_status}${_sep}"
+    if [[ "$style" == "calm" ]]; then
+        # Calm modules carry no gap: join the non-empty ones with the
+        # separator in one shell (tmux cannot test #() output for emptiness).
+        # The datetime module joins too; tmux applies strftime to the whole
+        # option, including this command line. tmux format-expands the
+        # command, so literal `#` (theme hex) is doubled.
+        printf -v sep_q '%q' "$RENDER_CALM_SEP"
+        join_cmd="s=${sep_q//#/##}; o=; for m in"
+        for cmd in "${widget_cmds[@]}"; do
+            join_cmd+=" \"\$($cmd)\""
+        done
+        dt="$(datetime_format)"
+        if [[ -n "$dt" ]]; then
+            printf -v dt_q '%q' "$dt"
+            join_cmd+=" ${dt_q//#/##}"
         fi
-        right_status="${right_status}${right_status_parts[$i]}"
-        if [[ $((i + 1)) -lt ${#right_status_parts[@]} ]]; then
-            # Padding: one space separates this segment from the next.
-            right_status="${right_status} "
-        fi
-    done
-    tmux set -g status-right "$right_status"
+        join_cmd+='; do [ -n "$m" ] && o="$o${o:+$s}$m"; done; echo "$o"'
+        right_status="#($join_cmd)"
+    else
+        # Capsule widgets end with their own gap; plain concatenation.
+        for cmd in "${widget_cmds[@]}"; do
+            right_status+="#($cmd)"
+        done
+        right_status+="$(datetime_format)"
+    fi
+    tset status-right "${mode_chips}${right_status}#[default]"
 fi
 
-tmux set -g window-status-separator ""
+unset 'TMUX_CMDS[-1]' # trailing ";"
+tmux "${TMUX_CMDS[@]}"
 
 # ---------------------------------------------------------------------------
 # Auto-update check (runs in background)

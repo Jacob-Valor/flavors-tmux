@@ -4,13 +4,13 @@ use std::process::Command;
 
 #[derive(Debug)]
 pub enum GitCommandError {
-    Io(std::io::Error),
+    Io,
     NonZeroExit,
 }
 
 impl From<std::io::Error> for GitCommandError {
-    fn from(value: std::io::Error) -> Self {
-        Self::Io(value)
+    fn from(_: std::io::Error) -> Self {
+        Self::Io
     }
 }
 
@@ -30,37 +30,18 @@ pub fn run_git_command(argv: &[&str], cwd: Option<&Path>) -> Result<Vec<u8>, Git
     Ok(output.stdout)
 }
 
+/// Shorten a branch name to 25 characters (not bytes, matching Bash
+/// `${BRANCH:0:25}`) plus `...`.
 pub fn trim_branch_name(branch: &str) -> Cow<'_, str> {
-    if branch.len() <= 25 {
-        Cow::Borrowed(branch)
-    } else {
-        Cow::Owned(format!("{}...", &branch[..25]))
+    match branch.char_indices().nth(25) {
+        None => Cow::Borrowed(branch),
+        Some((end, _)) => Cow::Owned(format!("{}...", &branch[..end])),
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct PorcelainStatus {
-    pub changed: usize,
-    pub untracked: usize,
-}
-
-pub fn parse_porcelain(stdout: &str) -> PorcelainStatus {
-    let mut changed = 0;
-    let mut untracked = 0;
-
-    for line in stdout.lines() {
-        let bytes = line.as_bytes();
-        if bytes.len() < 2 {
-            continue;
-        }
-        match (bytes[0], bytes[1]) {
-            (b'?', b'?') | (b' ', b'?') => untracked += 1,
-            (b'M' | b'A' | b'D' | b'R' | b'C' | b'U', _) | (_, b'M' | b'A' | b'D') => changed += 1,
-            _ => {}
-        }
-    }
-
-    PorcelainStatus { changed, untracked }
+/// Escape `#` as `##` so user text is not parsed as a tmux format.
+pub fn escape_hash(text: &str) -> String {
+    text.replace('#', "##")
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -119,26 +100,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_porcelain_counts_changed_and_untracked() {
-        let output = " M src/main.rs\n?? build.rs\nA  src/new.rs\n?? README.md\n D src/old.rs\n";
-        let result = parse_porcelain(output);
-        assert_eq!(3, result.changed);
-        assert_eq!(2, result.untracked);
+    fn trim_branch_name_keeps_short_and_exactly_25_char_names() {
+        assert_eq!("main", trim_branch_name("main"));
+        let exact = "a".repeat(25);
+        assert_eq!(exact, trim_branch_name(&exact));
+        let exact_multibyte = format!("{}é", "a".repeat(24));
+        assert_eq!(exact_multibyte, trim_branch_name(&exact_multibyte));
     }
 
     #[test]
-    fn parse_porcelain_ignores_empty_and_short_lines() {
-        let output = "\nM\n ?? file.txt\n\n";
-        let result = parse_porcelain(output);
-        assert_eq!(0, result.changed);
-        assert_eq!(1, result.untracked);
+    fn trim_branch_name_truncates_ascii_at_25_chars() {
+        let long = "feature/abcdefghijklmnopqrstuvwxyz";
+        assert_eq!("feature/abcdefghijklmnopq...", trim_branch_name(long));
     }
 
     #[test]
-    fn parse_porcelain_returns_zero_for_clean_repo() {
-        let result = parse_porcelain("");
-        assert_eq!(0, result.changed);
-        assert_eq!(0, result.untracked);
+    fn trim_branch_name_counts_chars_not_bytes() {
+        // Multibyte char straddles byte 24..26: byte slicing at 25 panicked.
+        let branch = format!("{}é-x", "a".repeat(24));
+        assert_eq!(format!("{}é...", "a".repeat(24)), trim_branch_name(&branch));
+        let cjk = "功能分支名称".repeat(5);
+        let expected: String = cjk.chars().take(25).collect();
+        assert_eq!(format!("{expected}..."), trim_branch_name(&cjk));
     }
 
     #[test]

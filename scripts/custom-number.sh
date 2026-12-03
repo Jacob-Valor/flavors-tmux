@@ -5,7 +5,7 @@
 # stored as raw bytes and never passed through substring expansion or external
 # commands — avoids platform-dependent UTF-8 handling entirely.
 
-ID="$1"
+ID="${1:-}"
 FORMAT="${2:-none}"
 
 [[ "$FORMAT" == "hide" ]] && exit 0

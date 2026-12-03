@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
+# CPU/memory widget — Bash fallback of `flavors_tmux cpu-memory`.
+# Usage: cpu-memory.sh [--style capsule|calm] [--compact 0|1]
 set -euo pipefail
 
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$CURRENT_DIR/themes.sh"
+source "$CURRENT_DIR/render.sh"
+parse_render_args "$@"
 
 CPU_PERCENT=0
 MEM_PERCENT=0
@@ -32,29 +36,19 @@ case "$(uname -s)" in
         fi
         ;;
     Darwin)
-        TOP_OUTPUT=$(top -l 1 -n 0 2>/dev/null | head -n 5)
-        CPU_LINE=$(echo "$TOP_OUTPUT" | grep "^CPU usage:")
-        if [[ -n $CPU_LINE ]]; then
-            USER_VAL=$(echo "$CPU_LINE" | sed -E 's/.*([0-9]+\.[0-9]+)% user.*/\1/')
-            SYS_VAL=$(echo "$CPU_LINE" | sed -E 's/.*([0-9]+\.[0-9]+)% sys.*/\1/')
-            if [[ -n $USER_VAL && -n $SYS_VAL ]]; then
-                CPU_PERCENT=$(awk "BEGIN {printf(\"%d\", $USER_VAL + $SYS_VAL)}")
-            fi
-        fi
+        # `top -l 1` costs ~140 ms per call; summing per-process %CPU from `ps`
+        # (a short decaying average) costs ~10 ms. Normalised by core count.
+        CPU_PERCENT=$(ps -A -o %cpu= 2>/dev/null | awk -v ncpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 1)" '
+            { s += $1 }
+            END { t = (ncpu > 0) ? s / ncpu : 0; if (t > 100) t = 100; printf "%d", t }') || CPU_PERCENT=0
 
-        VM_OUTPUT=$(vm_stat 2>/dev/null)
-        if [[ -n $VM_OUTPUT ]]; then
-            PAGES_FREE=$(echo "$VM_OUTPUT" | grep "Pages free:" | sed -E 's/.*: *([0-9]+).*/\1/')
-            PAGES_ACTIVE=$(echo "$VM_OUTPUT" | grep "Pages active:" | sed -E 's/.*: *([0-9]+).*/\1/')
-            PAGES_INACTIVE=$(echo "$VM_OUTPUT" | grep "Pages inactive:" | sed -E 's/.*: *([0-9]+).*/\1/')
-            PAGES_WIRED=$(echo "$VM_OUTPUT" | grep "Pages wired down:" | sed -E 's/.*: *([0-9]+).*/\1/')
-
-            TOTAL_PAGES=$((PAGES_FREE + PAGES_ACTIVE + PAGES_INACTIVE + PAGES_WIRED))
-            USED_PAGES=$((PAGES_ACTIVE + PAGES_INACTIVE + PAGES_WIRED))
-            if [[ $TOTAL_PAGES -gt 0 ]]; then
-                MEM_PERCENT=$(( USED_PAGES * 100 / TOTAL_PAGES ))
-            fi
-        fi
+        # Same page buckets as the Rust widget: used = active + inactive + wired.
+        MEM_PERCENT=$(vm_stat 2>/dev/null | awk '
+            /^Pages free:/       { f = $3 }
+            /^Pages active:/     { a = $3 }
+            /^Pages inactive:/   { i = $3 }
+            /^Pages wired down:/ { w = $4 }
+            END { t = f + a + i + w; printf "%d", (t > 0) ? (a + i + w) * 100 / t : 0 }') || MEM_PERCENT=0
         ;;
     *)
         CPU_PERCENT=0
@@ -62,18 +56,19 @@ case "$(uname -s)" in
         ;;
 esac
 
-CPU_COLOR=${THEME[success]}
-if [[ $CPU_PERCENT -ge 80 ]]; then
-    CPU_COLOR=${THEME[danger]}
-elif [[ $CPU_PERCENT -ge 50 ]]; then
-    CPU_COLOR=${THEME[warning]}
+# Chip colour follows the busier of the two.
+MAX_PERCENT=$((CPU_PERCENT > MEM_PERCENT ? CPU_PERCENT : MEM_PERCENT))
+CHIP=${THEME[success]}
+if ((MAX_PERCENT >= 80)); then
+    CHIP=${THEME[danger]}
+elif ((MAX_PERCENT >= 50)); then
+    CHIP=${THEME[warning]}
 fi
 
-MEM_COLOR=${THEME[success]}
-if [[ $MEM_PERCENT -ge 80 ]]; then
-    MEM_COLOR=${THEME[danger]}
-elif [[ $MEM_PERCENT -ge 50 ]]; then
-    MEM_COLOR=${THEME[warning]}
+FG=${THEME[foreground]}
+if [[ "$COMPACT" == 1 ]]; then
+    LABEL=$(run_plain "$FG" "${MAX_PERCENT}%")
+else
+    LABEL="$(run_plain "$FG" "${CPU_PERCENT}%")$(run_bold "${THEME[muted]}" " 󰘚 ")$(run_plain "$FG" "${MEM_PERCENT}%")"
 fi
-
-echo "#[fg=${CPU_COLOR},bg=${THEME[surface]},bold]󰍛 ${CPU_PERCENT}%#[fg=${MEM_COLOR},bg=${THEME[surface]},bold] 󰘚 ${MEM_PERCENT}%"
+printf '%s%s\n' "$(render_module "$STYLE" "$CHIP" "$CHIP_FG" "󰍛" "$LABEL")" "$(render_gap "$STYLE")"

@@ -1,12 +1,16 @@
 #[cfg(target_os = "linux")]
 use std::fs;
-#[cfg(target_os = "macos")]
-use std::process::Command;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::SystemTime;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::core::cache::{read_cache_any_age, scoped_cache_path, write_cache};
 use crate::core::{Color, Theme};
-use crate::tmux_renderer::ThemeHex;
+use crate::tmux_renderer::{Chip, Module, Run};
+
+const CPU_ICON: &str = "\u{F035B}";
+/// Memory icon between the two percentages.
+const MEM_SEP: &str = " \u{F061A} ";
 
 struct CpuMemStats {
     cpu_percent: u8,
@@ -32,14 +36,14 @@ fn parse_line_value(content: &str, prefix: &str) -> usize {
 
 #[cfg(target_os = "linux")]
 struct CpuStat {
-    total: usize,
-    idle: usize,
+    total: u64,
+    idle: u64,
 }
 
 #[cfg(target_os = "linux")]
 fn parse_cpu_stat_line(line: &str) -> CpuStat {
-    let mut total = 0usize;
-    let mut idle = 0usize;
+    let mut total = 0u64;
+    let mut idle = 0u64;
     let mut field_idx = 0usize;
 
     for token in line.split([' ', '\t']) {
@@ -47,7 +51,7 @@ fn parse_cpu_stat_line(line: &str) -> CpuStat {
         if trimmed.is_empty() {
             continue;
         }
-        if let Ok(val) = trimmed.parse::<usize>() {
+        if let Ok(val) = trimmed.parse::<u64>() {
             total += val;
             if field_idx == 3 {
                 idle = val;
@@ -62,82 +66,52 @@ fn parse_cpu_stat_line(line: &str) -> CpuStat {
     CpuStat { total, idle }
 }
 
-#[cfg(target_os = "linux")]
-fn get_cache_path() -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let user = std::env::var("HOME").unwrap_or_default();
-    let mut hasher = DefaultHasher::new();
-    user.hash(&mut hasher);
-    let uid = hasher.finish();
-    format!("/tmp/flavors-tmux-cpu-cache-{uid:x}")
+/// Busy percentage between two cumulative `(total, idle)` tick samples.
+/// Without a usable previous sample (first render, cache cleared, counters
+/// reset by a reboot) the counters themselves are used: they are cumulative
+/// since boot, so this is the average load over the uptime, a plausible seed.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn busy_percent(prev: Option<(u64, u64)>, total: u64, idle: u64) -> u8 {
+    let (total_delta, idle_delta) = match prev {
+        Some((prev_total, prev_idle)) if total > prev_total => {
+            (total - prev_total, idle.saturating_sub(prev_idle))
+        }
+        _ => (total, idle),
+    };
+    if total_delta == 0 {
+        return 0;
+    }
+    (total_delta.saturating_sub(idle_delta) * 100 / total_delta).min(100) as u8
+}
+
+/// CPU busy % since the previous render, from cumulative tick counters.
+/// The previous sample lives in the cache, so the window is one status
+/// interval and sampling never sleeps.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn cpu_percent_since_last_render(total: u64, idle: u64) -> u8 {
+    let cache_path = scoped_cache_path("cpu-sample", None);
+    let prev = read_cache_any_age(&cache_path).and_then(|(content, _)| {
+        let mut it = content.split_whitespace().skip(1); // leading timestamp
+        Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+    });
+    let percent = busy_percent(prev, total, idle);
+
+    let now_ns = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    write_cache(&cache_path, &format!("{now_ns} {total} {idle}\n"));
+    percent
 }
 
 #[cfg(target_os = "linux")]
 fn read_linux_stats() -> CpuMemStats {
-    let cache_path = get_cache_path();
-
-    let cpu_content = match fs::read_to_string("/proc/stat") {
-        Ok(s) => s,
-        Err(_) => {
-            return CpuMemStats {
-                cpu_percent: 0,
-                mem_percent: 0,
-            }
-        }
-    };
-    let first_line = match cpu_content.lines().next() {
-        Some(l) if l.starts_with("cpu ") => &l[4..],
-        _ => {
-            return CpuMemStats {
-                cpu_percent: 0,
-                mem_percent: 0,
-            }
-        }
-    };
-    let current = parse_cpu_stat_line(first_line);
-    let now_ns = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as i128)
-        .unwrap_or(0);
-
-    let mut cpu_percent: u8 = 0;
-
-    if let Ok(cache_content) = fs::read_to_string(&cache_path) {
-        let mut it = cache_content.split(' ');
-        let prev_ns: i128 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-        let prev_total: usize = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-        let prev_idle: usize = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-
-        let age_ns = now_ns - prev_ns;
-        if prev_ns > 0 && age_ns > 0 && age_ns < 5_000_000_000 {
-            let total_delta = current.total.saturating_sub(prev_total);
-            let idle_delta = current.idle.saturating_sub(prev_idle);
-            #[allow(clippy::manual_checked_ops)]
-            if total_delta > 0 {
-                cpu_percent =
-                    ((total_delta.saturating_sub(idle_delta)) * 100 / total_delta).min(100) as u8;
-            }
-        }
-    } else {
-        // No previous sample (first render after boot or cache cleared): the
-        // /proc/stat counters are cumulative since boot, so (total-idle)/total
-        // is the CPU-busy fraction averaged over the whole uptime — a plausible
-        // seed instead of 0%.
-        let busy = current.total.saturating_sub(current.idle);
-        if let Some(pct) = busy
-            .checked_mul(100)
-            .and_then(|b| b.checked_div(current.total))
-        {
-            cpu_percent = pct.min(100) as u8;
-        }
-    }
-
-    // Write to temp file then rename for atomic update
-    let cache_line = format!("{} {} {}\n", now_ns, current.total, current.idle);
-    let tmp_path = format!("{}.tmp", cache_path);
-    let _ = fs::write(&tmp_path, &cache_line);
-    let _ = fs::rename(&tmp_path, &cache_path);
+    let cpu_percent = fs::read_to_string("/proc/stat")
+        .ok()
+        .and_then(|content| {
+            Some(parse_cpu_stat_line(content.lines().next()?.strip_prefix("cpu ")?))
+        })
+        .map_or(0, |cur| cpu_percent_since_last_render(cur.total, cur.idle));
 
     let mem_content = match fs::read_to_string("/proc/meminfo") {
         Ok(s) => s,
@@ -172,88 +146,79 @@ fn read_linux_stats() -> CpuMemStats {
     }
 }
 
+/// Mach host statistics, read in-process: spawning `top` cost ~140 ms per
+/// render, these calls cost microseconds.
 #[cfg(target_os = "macos")]
-fn read_darwin_stats() -> CpuMemStats {
-    let mut cpu_percent: u8 = 0;
+mod mach {
+    use std::os::raw::{c_int, c_uint};
 
-    if let Ok(top_output) = Command::new("top").args(["-l", "1", "-n", "0"]).output() {
-        if top_output.status.success() {
-            let stdout = String::from_utf8_lossy(&top_output.stdout);
-            for line in stdout.lines() {
-                if line.starts_with("CPU usage:") {
-                    let mut user_val: f64 = 0.0;
-                    let mut sys_val: f64 = 0.0;
-                    let mut found_user = false;
-                    let mut found_sys = false;
-                    for token in line.split([' ', ',', '%']) {
-                        let trimmed = token.trim();
-                        if trimmed == "user" {
-                            found_user = true;
-                        } else if trimmed == "sys" {
-                            found_sys = true;
-                        } else if found_user && user_val == 0.0 {
-                            user_val = trimmed.parse().unwrap_or(0.0);
-                            found_user = false;
-                        } else if found_sys && sys_val == 0.0 {
-                            sys_val = trimmed.parse().unwrap_or(0.0);
-                            found_sys = false;
-                        }
-                    }
-                    cpu_percent = (user_val + sys_val).min(100.0) as u8;
-                    break;
-                }
-            }
-        }
+    const KERN_SUCCESS: c_int = 0;
+    const HOST_CPU_LOAD_INFO: c_int = 3;
+    const HOST_VM_INFO64: c_int = 4;
+    /// `<mach/machine.h>` CPU_STATE_* indices into `cpu_ticks`.
+    const CPU_STATE_IDLE: usize = 2;
+    /// `vm_statistics64` is 152 bytes, i.e. 38 `natural_t` words (HOST_VM_INFO64_COUNT).
+    const VM_INFO64_WORDS: usize = 38;
+    /// Word offsets of the `natural_t` fields read from `vm_statistics64`.
+    const FREE: usize = 0;
+    const ACTIVE: usize = 1;
+    const INACTIVE: usize = 2;
+    const WIRED: usize = 3;
+    const SPECULATIVE: usize = 23;
+
+    #[repr(C, align(8))]
+    struct VmInfo64([u32; VM_INFO64_WORDS]);
+
+    extern "C" {
+        fn mach_host_self() -> c_uint;
+        fn host_statistics(host: c_uint, flavor: c_int, info: *mut c_int, count: *mut c_uint) -> c_int;
+        fn host_statistics64(host: c_uint, flavor: c_int, info: *mut c_int, count: *mut c_uint) -> c_int;
     }
 
-    let mut mem_percent: u8 = 0;
-
-    if let Ok(vm_output) = Command::new("vm_stat").output() {
-        if vm_output.status.success() {
-            let stdout = String::from_utf8_lossy(&vm_output.stdout);
-            let mut pages_free: usize = 0;
-            let mut pages_active: usize = 0;
-            let mut pages_inactive: usize = 0;
-            let mut pages_wired: usize = 0;
-
-            for line in stdout.lines() {
-                if line.starts_with("Pages free:") {
-                    pages_free = parse_vm_stat_value(line);
-                } else if line.starts_with("Pages active:") {
-                    pages_active = parse_vm_stat_value(line);
-                } else if line.starts_with("Pages inactive:") {
-                    pages_inactive = parse_vm_stat_value(line);
-                } else if line.starts_with("Pages wired down:") {
-                    pages_wired = parse_vm_stat_value(line);
-                }
-            }
-
-            let total_pages = pages_free + pages_active + pages_inactive + pages_wired;
-            let used_pages = pages_active + pages_inactive + pages_wired;
-            #[allow(clippy::manual_checked_ops)]
-            if total_pages > 0 {
-                mem_percent = (used_pages * 100 / total_pages).min(100) as u8;
-            }
-        }
+    /// Cumulative `(total, idle)` CPU ticks across all cores since boot. The
+    /// kernel counters are 32-bit; when one wraps (weeks of uptime) the next
+    /// render sees `total` go backwards and falls back to the since-boot ratio once.
+    pub(super) fn cpu_ticks() -> Option<(u64, u64)> {
+        let mut ticks = [0u32; 4];
+        let mut count = ticks.len() as c_uint;
+        // SAFETY: `ticks` is a writable host_cpu_load_info (4 natural_t) and
+        // `count` holds its size in words, as host_statistics requires.
+        let kr = unsafe {
+            host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, ticks.as_mut_ptr().cast(), &mut count)
+        };
+        (kr == KERN_SUCCESS).then(|| {
+            let total = ticks.iter().map(|&t| u64::from(t)).sum();
+            (total, u64::from(ticks[CPU_STATE_IDLE]))
+        })
     }
 
-    CpuMemStats {
-        cpu_percent,
-        mem_percent,
+    /// Used % with the same page buckets `vm_stat` reports: used = active +
+    /// inactive + wired, total = used + free (free excludes speculative pages).
+    pub(super) fn mem_percent() -> Option<u8> {
+        let mut info = VmInfo64([0; VM_INFO64_WORDS]);
+        let mut count = VM_INFO64_WORDS as c_uint;
+        // SAFETY: `info` is an 8-byte aligned, writable vm_statistics64 and
+        // `count` holds its size in words, as host_statistics64 requires.
+        let kr = unsafe {
+            host_statistics64(mach_host_self(), HOST_VM_INFO64, info.0.as_mut_ptr().cast(), &mut count)
+        };
+        if kr != KERN_SUCCESS {
+            return None;
+        }
+        let w = |i: usize| u64::from(info.0[i]);
+        let used = w(ACTIVE) + w(INACTIVE) + w(WIRED);
+        let total = used + w(FREE).saturating_sub(w(SPECULATIVE));
+        (total > 0).then(|| (used * 100 / total).min(100) as u8)
     }
 }
 
 #[cfg(target_os = "macos")]
-fn parse_vm_stat_value(line: &str) -> usize {
-    for token in line.split(' ') {
-        let trimmed = token.trim_matches(|c: char| c == ' ' || c == '\t' || c == '.');
-        if !trimmed.is_empty() {
-            if let Ok(val) = trimmed.parse::<usize>() {
-                return val;
-            }
-        }
+fn read_darwin_stats() -> CpuMemStats {
+    CpuMemStats {
+        cpu_percent: mach::cpu_ticks()
+            .map_or(0, |(total, idle)| cpu_percent_since_last_render(total, idle)),
+        mem_percent: mach::mem_percent().unwrap_or(0),
     }
-    0
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -284,56 +249,34 @@ fn get_usage_color(percent: u8, theme: Theme) -> Color {
     }
 }
 
-fn progress_bar(percent: u8, width: u8) -> String {
-    let bounded_percent = percent.min(100);
-    let filled = if bounded_percent == 0 {
-        0
-    } else {
-        (u16::from(bounded_percent) * u16::from(width)).div_ceil(100)
-    };
-
-    let mut bar = String::with_capacity(usize::from(width) * '█'.len_utf8());
-    for idx in 0..u16::from(width) {
-        if idx < filled {
-            bar.push('█');
-        } else {
-            bar.push('░');
-        }
-    }
-    bar
-}
-
-pub fn run(theme: Theme) -> String {
-    let theme_hex = ThemeHex::from_theme(theme);
-    run_with_theme_hex(theme, &theme_hex)
-}
-
-pub(crate) fn run_with_theme_hex(theme: Theme, theme_hex: &ThemeHex) -> String {
+pub(crate) fn module(theme: Theme, compact: bool) -> Option<Module> {
     let stats = read_stats();
+    Some(build(theme, stats.cpu_percent, stats.mem_percent, compact))
+}
 
-    let cpu_color = get_usage_color(stats.cpu_percent, theme);
-    let mem_color = get_usage_color(stats.mem_percent, theme);
-    let cpu_bar = progress_bar(stats.cpu_percent, 8);
-    let mem_bar = progress_bar(stats.mem_percent, 8);
-    let bg = theme_hex.color(theme.surface);
-
-    format!(
-        "#[fg={},bg={},bold]󰍛 {} {}%#[fg={},bg={},bold] 󰘚 {} {}%",
-        theme_hex.color(cpu_color),
-        bg,
-        cpu_bar,
-        stats.cpu_percent,
-        theme_hex.color(mem_color),
-        bg,
-        mem_bar,
-        stats.mem_percent,
-    )
+fn build(theme: Theme, cpu: u8, mem: u8, compact: bool) -> Module {
+    let max = cpu.max(mem);
+    let label = if compact {
+        vec![Run::plain(theme.foreground, format!("{max}%"))]
+    } else {
+        vec![
+            Run::plain(theme.foreground, format!("{cpu}%")),
+            Run::bold(theme.muted, MEM_SEP),
+            Run::plain(theme.foreground, format!("{mem}%")),
+        ]
+    };
+    Module {
+        chip: Chip::Color(get_usage_color(max, theme)),
+        icon: CPU_ICON,
+        label,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::themes;
+    use crate::tmux_renderer::{render_module, Style, ThemeHex};
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -370,20 +313,49 @@ mod tests {
     }
 
     #[test]
-    fn run_formats_cpu_memory_with_progress_bars() {
-        let output = run(themes::hard::THEME);
-
-        assert!(output.contains("󰍛 "));
-        assert!(output.contains('█') || output.contains('░'));
-        assert!(output.contains("%#["));
-        assert!(output.contains("] 󰘚 "));
-        assert!(output.ends_with('%'));
+    fn renders_cpu_and_memory_exactly() {
+        let hex = ThemeHex::new(themes::HARD, false);
+        let mut out = String::new();
+        render_module(&mut out, &hex, Style::Capsule, &build(themes::HARD, 42, 63, false));
+        assert_eq!(
+            "#[fg=#d79921,bg=#1b1b1b,nobold]\u{E0B6}#[fg=#1b1b1b,bg=#d79921,bold]\u{F035B} \
+             #[fg=#fbf1c7,bg=#282828,nobold] #[fg=#fbf1c7,nobold]42%\
+             #[fg=#a89984,bold] \u{F061A} #[fg=#fbf1c7,nobold]63%\
+             #[fg=#282828,bg=#1b1b1b,nobold]\u{E0B4}",
+            out
+        );
     }
 
     #[test]
-    fn progress_bar_renders_filled_and_empty_segments() {
-        assert_eq!("░░░░░░░░", progress_bar(0, 8));
-        assert_eq!("████░░░░", progress_bar(42, 8));
-        assert_eq!("████████", progress_bar(100, 8));
+    fn compact_shows_the_higher_usage_only() {
+        let hex = ThemeHex::new(themes::HARD, false);
+        let mut out = String::new();
+        render_module(&mut out, &hex, Style::Calm, &build(themes::HARD, 91, 12, true));
+        assert_eq!(
+            "#[fg=#fb4934,bg=#1b1b1b,bold]\u{F035B} #[fg=#fbf1c7,nobold]91%",
+            out
+        );
+    }
+
+    #[test]
+    fn busy_percent_uses_delta_between_samples() {
+        // 1000 ticks elapsed, 750 of them idle => 25% busy.
+        assert_eq!(25, busy_percent(Some((1000, 900)), 2000, 1650));
+    }
+
+    #[test]
+    fn busy_percent_falls_back_to_since_boot_without_previous_sample() {
+        assert_eq!(40, busy_percent(None, 1000, 600));
+    }
+
+    #[test]
+    fn busy_percent_falls_back_when_counters_reset() {
+        // Counters went backwards (reboot): use the new since-boot totals.
+        assert_eq!(10, busy_percent(Some((5000, 4000)), 100, 90));
+    }
+
+    #[test]
+    fn busy_percent_is_zero_without_ticks() {
+        assert_eq!(0, busy_percent(None, 0, 0));
     }
 }

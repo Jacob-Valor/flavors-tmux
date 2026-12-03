@@ -19,7 +19,10 @@ mkdir -p "$CACHE_DIR"
 now=$(date +%s)
 last_check=0
 if [[ -f "$CACHE_FILE" ]]; then
-    last_check=$(cat "$CACHE_FILE")
+    last_check=$(<"$CACHE_FILE")
+fi
+if [[ ! "$last_check" =~ ^[0-9]+$ ]]; then
+    last_check=0
 fi
 
 if [[ ! "$INTERVAL_HOURS" =~ ^[0-9]+$ ]]; then
@@ -29,6 +32,10 @@ interval_seconds=$((INTERVAL_HOURS * 3600))
 if (( now - last_check < interval_seconds )); then
     exit 0
 fi
+
+# Record the attempt before touching the network so the interval throttles
+# every outcome (up to date, offline, rejected remote), not only updates.
+echo "$now" > "$CACHE_FILE"
 
 cd "$CURRENT_DIR" || exit 0
 
@@ -56,7 +63,8 @@ if [[ ! "$normalized" =~ ^github\.com/Jacob-Valor/flavors-tmux(\.git)?$ && ! "$n
 fi
 
 local_head=$(git rev-parse HEAD 2>/dev/null || true)
-remote_head=$(git ls-remote --heads "$remote_name" "$BRANCH" 2>/dev/null | awk '{print $1}')
+# Match the exact ref: a bare "$BRANCH" pattern also matches refs/heads/*/$BRANCH.
+remote_head=$(git ls-remote "$remote_name" "refs/heads/$BRANCH" 2>/dev/null | awk 'NR == 1 {print $1}')
 
 if [[ -z "$local_head" || -z "$remote_head" ]]; then
     exit 0
@@ -65,9 +73,6 @@ fi
 if [[ "$local_head" == "$remote_head" ]]; then
     exit 0
 fi
-
-# Only update cache after successful validation
-echo "$now" > "$CACHE_FILE"
 
 if [[ "$AUTO_UPDATE_PULL" == "1" ]]; then
     tmux display-message "flavors-tmux: updating plugin..."
