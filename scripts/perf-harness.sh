@@ -10,56 +10,84 @@
 #   bash scripts/perf-harness.sh            # run + compare to baseline
 #   bash scripts/perf-harness.sh --update   # (re)record the baseline
 #
-# Baselines are stored in .perf-baseline.json next to this script.
+# Baselines are stored in .perf-baseline.json next to this script. Latency is
+# machine-specific: record the baseline on the machine that compares against
+# it (CI runs this step as informational only).
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
+if [[ -z "${EPOCHREALTIME:-}" ]]; then
+	echo "perf-harness: bash >= 5 required (EPOCHREALTIME)" >&2
+	exit 1
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-BIN="${PROJECT_DIR}/target/release/flavors_tmux"
 BASELINE_FILE="${SCRIPT_DIR}/.perf-baseline.json"
 
 # Warm renders must not exceed baseline by more than this fraction (e.g. 0.5 = +50%).
-# Cold renders are noisy (first run, forge TTL expiry) so they're informational only.
+# Cold renders are noisy (empty caches, first git invocation) so they're informational only.
 WARM_TOLERANCE=0.5
 
-if [[ ! -x "$BIN" ]]; then
-	echo "Building release binary..." >&2
-	(cd "$PROJECT_DIR" && cargo build --release) >/dev/null 2>&1 || {
-		echo "BUILD FAILED" >&2
-		exit 1
-	}
-fi
+BIN="$("$SCRIPT_DIR/build-binary.sh")" || {
+	echo "BUILD FAILED" >&2
+	exit 1
+}
+
+# Each benchmark gets its own XDG_CACHE_HOME so it never touches the user's
+# caches; cold runs wipe it before every render.
+CACHE_ROOT="$(mktemp -d)"
+trap 'rm -rf "$CACHE_ROOT"' EXIT
+export XDG_CACHE_HOME="$CACHE_ROOT/cache"
+mkdir -p "$XDG_CACHE_HOME"
 
 # --- Benchmarks ------------------------------------------------------------
-# Each benchmark runs the binary N times and reports the mean latency in ms.
-# The widget set mirrors what a typical status-right actually enables.
+# run_bench <n> <cold:0|1> <cmd...>: runs cmd n times, prints the mean
+# latency in ms. Aborts the harness if any render exits non-zero, so a broken
+# binary can never be "benchmarked" as fast.
 
 N_WARM=50
 N_COLD=5
 
-run_bench() {
-	local label="$1" cmd="$2" n="$3"
-	local total=0
-	for _ in $(seq "$n"); do
-		local t0 t1
-		t0=$(date +%s%N)
-		# shellcheck disable=SC2086
-		eval "$cmd" >/dev/null 2>&1
-		t1=$(date +%s%N)
-		total=$((total + (t1 - t0)))
-	done
-	# ms with 2 decimals
-	awk -v ns="$total" -v n="$n" 'BEGIN { printf "%.2f", ns / n / 1e6 }'
+now_us() {
+	local t="${EPOCHREALTIME/[.,]/}"
+	echo "$((10#$t))"
 }
 
-# Warm up caches for the widget set
-./"$BIN" status --theme hard --pane-path . cwd,git,wb-git,datetime >/dev/null 2>&1 || true
+run_bench() {
+	local n="$1" cold="$2"
+	shift 2
+	local total=0 t0 t1 rc
+	for ((i = 0; i < n; i++)); do
+		if [[ "$cold" == 1 ]]; then
+			rm -rf "$XDG_CACHE_HOME"
+			mkdir -p "$XDG_CACHE_HOME"
+		fi
+		t0=$(now_us)
+		rc=0
+		"$@" >/dev/null 2>"$CACHE_ROOT/stderr" || rc=$?
+		t1=$(now_us)
+		if [[ $rc -ne 0 ]]; then
+			echo "perf-harness: '$*' exited $rc" >&2
+			cat "$CACHE_ROOT/stderr" >&2
+			exit 1
+		fi
+		total=$((total + t1 - t0))
+	done
+	awk -v us="$total" -v n="$n" 'BEGIN { printf "%.2f", us / n / 1e3 }'
+}
 
-WARM_4WIDGET=$(run_bench "4-widget warm" "./$BIN status --theme hard --pane-path . cwd,git,datetime,battery" "$N_WARM")
-WARM_WBGIT=$(run_bench "wb-git warm" "./$BIN status --theme hard --pane-path . wb-git" "$N_WARM")
-WARM_MAX=$(run_bench "8-widget warm" "./$BIN status --theme hard --pane-path . cwd,git,wb-git,cpu,datetime,battery,kubernetes,gpg-ssh" "$N_WARM")
-COLD_4WIDGET=$(run_bench "4-widget cold" "./$BIN status --theme hard --pane-path . cwd,git,datetime,battery" "$N_COLD")
+STATUS=("$BIN" status --theme hard --style capsule --compact 0 --pane-path "$PROJECT_DIR")
+W4=cwd,git,battery,datetime
+W8=cwd,git,wb-git,kubernetes,gpg-ssh,cpu,battery,datetime
+
+# Warm up caches for the widget set
+run_bench 1 0 "${STATUS[@]}" "$W8" >/dev/null
+
+WARM_4WIDGET=$(run_bench "$N_WARM" 0 "${STATUS[@]}" "$W4")
+WARM_WBGIT=$(run_bench "$N_WARM" 0 "${STATUS[@]}" wb-git)
+WARM_MAX=$(run_bench "$N_WARM" 0 "${STATUS[@]}" "$W8")
+COLD_4WIDGET=$(run_bench "$N_COLD" 1 "${STATUS[@]}" "$W4")
 
 echo "=== Perf harness (mean per render) ==="
 echo "  warm  4-widget : ${WARM_4WIDGET} ms"
@@ -74,7 +102,8 @@ if [[ "${1:-}" == "--update" ]]; then
   "warm_wbgit_ms": ${WARM_WBGIT},
   "warm_maxwidget_ms": ${WARM_MAX},
   "cold_4widget_ms": ${COLD_4WIDGET},
-  "recorded": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "recorded": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "host": "$(uname -sm)"
 }
 EOF
 	echo ""
@@ -89,10 +118,12 @@ if [[ ! -f "$BASELINE_FILE" ]]; then
 fi
 
 # --- Compare to baseline ---------------------------------------------------
-# shellcheck disable=SC1091
-BASE_4=$(python3 -c "import json;print(json.load(open('${BASELINE_FILE}'))['warm_4widget_ms'])")
-BASE_WB=$(python3 -c "import json;print(json.load(open('${BASELINE_FILE}'))['warm_wbgit_ms'])")
-BASE_MAX=$(python3 -c "import json;print(json.load(open('${BASELINE_FILE}'))['warm_maxwidget_ms'])")
+baseline_value() {
+	sed -nE "s/.*\"$1\": *([0-9.]+).*/\1/p" "$BASELINE_FILE"
+}
+BASE_4=$(baseline_value warm_4widget_ms)
+BASE_WB=$(baseline_value warm_wbgit_ms)
+BASE_MAX=$(baseline_value warm_maxwidget_ms)
 
 fail=0
 check_regression() {
@@ -122,4 +153,3 @@ fi
 
 echo ""
 echo "Perf OK: all warm renders within tolerance."
-exit 0
